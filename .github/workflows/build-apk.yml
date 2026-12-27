@@ -172,7 +172,8 @@ jobs:
             --sign "$KEY" \
             --output "out/luci-app-prism-${VER}.apk"
 
-          rm -rf out/tree
+          # 树已被 chown 成 root，删除同样需要 root
+          sudo rm -rf out/tree
           ls -lh out
 
       - uses: actions/upload-artifact@v4
