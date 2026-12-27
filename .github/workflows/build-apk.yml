@@ -60,6 +60,8 @@ jobs:
           cd /tmp/sdk
           make defconfig
           make package/luci-app-prism/compile V=s
+          # OpenWrt 里 compile 只负责编译；打包成 apk 必须再跑 install 目标
+          make package/luci-app-prism/install V=s
 
       - name: 打包覆盖式安装树
         run: |
@@ -77,8 +79,12 @@ jobs:
       - name: 收集产物到 workspace（只取 luci-app-prism，避免 SDK 里成百上千的 kmod 包）
         run: |
           mkdir -p out
-          find /tmp/sdk/bin/packages -type f -name 'luci-app-prism*' -print
-          find /tmp/sdk/bin/packages -type f -name 'luci-app-prism*' -exec cp -v {} out/ \;
+          if [ -d /tmp/sdk/bin/packages ]; then
+            find /tmp/sdk/bin/packages -type f -name 'luci-app-prism*' -exec cp -v {} out/ \;
+          else
+            echo "bin/packages 不存在，改全盘搜索"
+            find /tmp/sdk/bin -type f -name 'luci-app-prism*' -exec cp -v {} out/ \;
+          fi
           cp -v "$GITHUB_WORKSPACE/luci-app-prism-overlay.tar.gz" out/
           ls -la out
 
