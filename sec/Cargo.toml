@@ -10,6 +10,7 @@ description = "ZTE ZX279133/ZX279132 BTTL SEC hardware AES-GCM binding for Conco
 # 后续在 Concord 侧通过 [patch.crates-io] 替换 shadowsocks-crypto 的 AEAD 构造点。
 [dependencies]
 aead = "0.5"
+aes = "0.8"
 aes-gcm = "0.10"
 zeroize = "1"
 

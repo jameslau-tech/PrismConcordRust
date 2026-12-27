@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use concord_sec::{global_arena, global_device, mem_total_kib, recommended_arena_size, uapi};
-use concord_sec::{nonce_for, AeadCipher, SecQuicKey, SoftAead};
+use concord_sec::{nonce_for, AeadCipher, SecQuicHeaderKey, SecQuicKey, SoftAead};
 
 fn main() {
     let mut failed = 0usize;
@@ -247,6 +247,59 @@ fn main() {
             }
             Err(e) => {
                 println!("[FAIL] SecQuicKey::new: {e}");
+                failed += 1;
+            }
+        }
+    }
+
+    // ---- 5. QUIC 头部保护（AES-ECB 单块，软件实现） ----
+    {
+        let hp_key = [0x44u8; 16];
+        match SecQuicHeaderKey::new(&hp_key) {
+            Ok(hp) => {
+                let mut ok = 0usize;
+                let mut bad = 0usize;
+                for &(long_header, pn_len, hdr_len, total) in
+                    &[(false, 1usize, 5usize, 1200usize), (false, 4, 8, 1400), (true, 2, 12, 64)]
+                {
+                    let mut buf: Vec<u8> = (0..total).map(|i| (i * 29 % 251) as u8).collect();
+                    buf[0] = (buf[0] & !0x03) | ((pn_len as u8 - 1) & 0x03);
+                    let orig = buf.clone();
+                    let pn_offset = hdr_len - pn_len;
+                    if hp.protect(&mut buf, pn_offset, pn_len, long_header).is_err() {
+                        bad += 1;
+                        continue;
+                    }
+                    let masked = buf[..hdr_len] != orig[..hdr_len];
+                    match hp.unprotect(&mut buf, pn_offset, long_header) {
+                        Ok(n) if n == pn_len && masked && buf == orig => ok += 1,
+                        _ => bad += 1,
+                    }
+                }
+                if bad == 0 {
+                    println!("[OK]   quic hp: 短头/长头 3 组，掩码生效且 unprotect 完全还原（{ok} 组）");
+                } else {
+                    println!("[FAIL] quic hp 失败 {bad} 组");
+                    failed += 1;
+                }
+
+                // 单块 ECB 的吞吐参考（每包一次，1200 B 包的 1/75）
+                let iter = 50_000usize;
+                let sample = [0x3Cu8; 16];
+                let t0 = Instant::now();
+                for _ in 0..iter {
+                    let m = hp.mask(&sample).expect("mask");
+                    std::hint::black_box(&m);
+                }
+                let el = t0.elapsed().as_secs_f64();
+                println!(
+                    "[i]    quic hp mask: {:.1} ns/次, {:.0}k pkt/s（单核）",
+                    el / iter as f64 * 1e9,
+                    iter as f64 / el / 1e3
+                );
+            }
+            Err(e) => {
+                println!("[FAIL] SecQuicHeaderKey::new: {e}");
                 failed += 1;
             }
         }

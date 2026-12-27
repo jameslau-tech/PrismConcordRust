@@ -1,18 +1,22 @@
-//! QUIC 载荷 AEAD 适配层（PoC）：把 quinn-proto 的 `PacketKey` 语义映射到 SEC。
+//! QUIC 载荷与头部保护（PoC）：把 quinn-proto 的 `PacketKey` / `HeaderKey` 语义映射到本机。
 //!
-//! QUIC 的载荷保护规则（RFC 9001 §5.3）：
+//! 载荷保护（RFC 9001 §5.3）：
 //! 1. `nonce = iv XOR packet_number`，packet_number 按 12 字节大端写入后异或（只影响低 8 字节）；
 //! 2. `AAD = 明文 QUIC 头`（含 pn 字段本身）；
 //! 3. 密文 = 明文 ‖ 16 字节 tag，且是**原地**写回载荷区。
 //!
-//! 本模块只做载荷保护，**不含头部保护**（AES-ECB over 16 B sample）；
-//! 头部保护在 QUIC 里是独立的一次 ECB，后续可用同样的 SEC 通道实现。
+//! 头部保护（RFC 9001 §5.4）：
+//! 1. 取 `sample` = 包内 `pn_offset + 4` 起 16 字节；
+//! 2. `mask = AES-ECB(hp_key, sample)`；
+//! 3. 长头首字节 `^= mask[0] & 0x0f`，短头 `^= mask[0] & 0x1f`；
+//! 4. pn 各字节 `^= mask[1+i]`。
 //!
-//! 之所以单独抽这一层：quinn-proto 的加密后端是可插拔 trait
-//! （`crypto::PacketKey`），将来只需把 `SecQuicKey` 包成一个
-//! `impl PacketKey`，不需要改 quinn 的收发逻辑。
+//! 头部保护这里**走软件 AES 单块**：每包只加密 16 字节（约等于 1200 B 载荷 AEAD 的 1/75），
+//! 交给 SEC 反而要一次 ioctl + 拷贝，收益为负。等实测显示它成为热点再换。
 
 use std::io;
+
+use aes::cipher::{BlockEncrypt, KeyInit};
 
 use crate::aead_impl::AeadCipher;
 use crate::uapi;
@@ -84,6 +88,103 @@ impl SecQuicKey {
         buf.extend_from_slice(&pt);
         Ok(())
     }
+}
+
+/// 头部保护密钥（AES-ECB 单块）。与载荷密钥相互独立。
+pub struct SecQuicHeaderKey {
+    kind: HpKind,
+}
+
+enum HpKind {
+    Aes128(aes::Aes128),
+    Aes256(aes::Aes256),
+}
+
+/// 长头首字节保留低 4 位，短头保留低 5 位（RFC 9001 §5.4.1）。
+const LONG_HDR_BITS: u8 = 0x0f;
+const SHORT_HDR_BITS: u8 = 0x1f;
+
+impl SecQuicHeaderKey {
+    pub fn new(key: &[u8]) -> io::Result<Self> {
+        let kind = match key.len() {
+            16 => HpKind::Aes128(aes::Aes128::new_from_slice(key).map_err(|_| bad_key())?),
+            32 => HpKind::Aes256(aes::Aes256::new_from_slice(key).map_err(|_| bad_key())?),
+            _ => return Err(bad_key()),
+        };
+        Ok(Self { kind })
+    }
+
+    /// `mask = AES-ECB(hp_key, sample)`，sample 取前 16 字节。
+    pub fn mask(&self, sample: &[u8]) -> io::Result<[u8; 16]> {
+        if sample.len() < 16 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "sample shorter than 16"));
+        }
+        let mut block = *<&aes::Block>::try_from(&sample[..16])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad sample"))?;
+        match &self.kind {
+            HpKind::Aes128(c) => c.encrypt_block(&mut block),
+            HpKind::Aes256(c) => c.encrypt_block(&mut block),
+        }
+        let mut out = [0u8; 16];
+        out.copy_from_slice(&block);
+        Ok(out)
+    }
+
+    /// 发送侧：先算 mask，再掩首字节与 pn（pn_len 由发送方自己知道）。
+    pub fn protect(
+        &self,
+        packet: &mut [u8],
+        pn_offset: usize,
+        pn_len: usize,
+        long_header: bool,
+    ) -> io::Result<()> {
+        if pn_len == 0 || pn_len > 4 || pn_offset + pn_len > packet.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad pn range"));
+        }
+        let m = self.mask_at(packet, pn_offset)?;
+        let bits = if long_header { LONG_HDR_BITS } else { SHORT_HDR_BITS };
+        packet[0] ^= m[0] & bits;
+        for i in 0..pn_len {
+            packet[pn_offset + i] ^= m[1 + i];
+        }
+        Ok(())
+    }
+
+    /// 接收侧：先恢复首字节，再读出 pn_len，最后恢复 pn 字节；返回 pn_len。
+    pub fn unprotect(
+        &self,
+        packet: &mut [u8],
+        pn_offset: usize,
+        long_header: bool,
+    ) -> io::Result<usize> {
+        let m = self.mask_at(packet, pn_offset)?;
+        let bits = if long_header { LONG_HDR_BITS } else { SHORT_HDR_BITS };
+        packet[0] ^= m[0] & bits;
+        let pn_len = (packet[0] & 0x03) as usize + 1;
+        if pn_offset + pn_len > packet.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "pn beyond packet"));
+        }
+        for i in 0..pn_len {
+            packet[pn_offset + i] ^= m[1 + i];
+        }
+        Ok(pn_len)
+    }
+
+    /// sample 固定从 `pn_offset + 4` 开始，与 pn_len 无关。
+    fn mask_at(&self, packet: &[u8], pn_offset: usize) -> io::Result<[u8; 16]> {
+        let off = pn_offset + 4;
+        if packet.len() < off + 16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "packet too short for header-protection sample",
+            ));
+        }
+        self.mask(&packet[off..off + 16])
+    }
+}
+
+fn bad_key() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "QUIC hp key must be 16 or 32 bytes")
 }
 
 #[cfg(test)]
@@ -175,5 +276,86 @@ mod tests {
         let mut tiny = vec![0u8; 4];
         assert!(qk.decrypt_in_place(0, &mut tiny, 4).is_err());
         assert!(qk.encrypt_in_place(0, &mut tiny, 9).is_err());
+    }
+
+    /// FIPS-197 已知答案测试：确认 mask 就是标准 AES-ECB 单块。
+    #[test]
+    fn hp_mask_matches_aes_ecb_kat() {
+        let pt: [u8; 16] = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
+
+        let k128: Vec<u8> = (0u8..16).collect();
+        let c128 = SecQuicHeaderKey::new(&k128).expect("hp128").mask(&pt).expect("mask");
+        assert_eq!(
+            c128,
+            [
+                0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
+                0xc5, 0x5a
+            ]
+        );
+
+        let k256: Vec<u8> = (0u8..32).collect();
+        let c256 = SecQuicHeaderKey::new(&k256).expect("hp256").mask(&pt).expect("mask");
+        assert_eq!(
+            c256,
+            [
+                0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
+                0x60, 0x89
+            ]
+        );
+    }
+
+    /// 发送/接收对称：unprotect 能还原原始首字节与 pn，并读回 pn_len。
+    #[test]
+    fn hp_roundtrip_short_and_long() {
+        let hp = SecQuicHeaderKey::new(&[0x44u8; 16]).expect("hp");
+
+        for &(long_header, pn_len, hdr_len, total) in
+            &[(false, 1usize, 5usize, 1200usize), (false, 2, 6, 64), (true, 4, 18, 1400)]
+        {
+            let mut buf: Vec<u8> = (0..total).map(|i| (i * 37 % 251) as u8).collect();
+            // 让首字节的低两位等于 pn_len-1，符合 QUIC 编码
+            buf[0] = (buf[0] & !0x03) | ((pn_len as u8 - 1) & 0x03);
+            let original = buf.clone();
+
+            let pn_offset = hdr_len - pn_len;
+            hp.protect(&mut buf, pn_offset, pn_len, long_header).expect("protect");
+            assert_ne!(&buf[..hdr_len], &original[..hdr_len], "头部必须被掩码改写");
+
+            let got_len = hp.unprotect(&mut buf, pn_offset, long_header).expect("unprotect");
+            assert_eq!(got_len, pn_len, "应读回同样的 pn_len");
+            assert_eq!(buf, original, "unprotect 必须完全还原");
+        }
+    }
+
+    /// 长头/短头掩码位不同：只有低 4 位（长）或低 5 位（短）被改。
+    #[test]
+    fn hp_respects_header_form_bits() {
+        let hp = SecQuicHeaderKey::new(&[0x11u8; 16]).expect("hp");
+        for &(long_header, bits) in &[(true, LONG_HDR_BITS), (false, SHORT_HDR_BITS)] {
+            let mut buf = vec![0xA5u8; 64];
+            let first_before = buf[0];
+            // sample 取自 pn_offset(4) + 4 起的 16 字节，必须先按真实样本算 mask
+            let mask = hp.mask(&buf[8..24]).expect("mask");
+            hp.protect(&mut buf, 4, 2, long_header).expect("protect");
+            let expect_first = first_before ^ (mask[0] & bits);
+            assert_eq!(buf[0], expect_first);
+        }
+    }
+
+    #[test]
+    fn hp_rejects_bad_inputs() {
+        assert!(SecQuicHeaderKey::new(&[0u8; 24]).is_err());
+        let hp = SecQuicHeaderKey::new(&[0u8; 16]).expect("hp");
+        assert!(hp.mask(&[0u8; 15]).is_err());
+        // 包头太短，取不到 sample
+        let mut tiny = vec![0u8; 19];
+        assert!(hp.protect(&mut tiny, 5, 1, false).is_err());
+        // pn_len 非法
+        let mut ok = vec![0u8; 64];
+        assert!(hp.protect(&mut ok, 4, 5, false).is_err());
+        assert!(hp.protect(&mut ok, 4, 0, false).is_err());
     }
 }

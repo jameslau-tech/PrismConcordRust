@@ -29,7 +29,7 @@ pub mod uapi;
 
 pub use aead_impl::{AeadCipher, SecAead, SoftAead};
 pub use device::{Arena, Device};
-pub use quinn_crypto::{nonce_for, SecQuicKey};
+pub use quinn_crypto::{nonce_for, SecQuicHeaderKey, SecQuicKey};
 
 use std::sync::{Arc, OnceLock};
 
