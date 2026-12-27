@@ -132,8 +132,13 @@ jobs:
           install -m 0755 "$MEM" out/tree/usr/libexec/prism/prism-mem
           mkdir -p out/tree/etc/prism/core
           install -m 0755 /tmp/concord out/tree/etc/prism/core/concord
-          printf '%s\n' "2.0.0-r26-concord1 (core ${CONCORD_NAME:-unknown})" \
+
+          VER="2.0.0-r28"
+          printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
+
+          # 统一属主，避免 mkpkg 把 CI runner 的 uid 带进包
+          chown -R 0:0 out/tree
 
           echo "=== 树内关键路径 ==="
           ls -l out/tree/etc/prism/core/ out/tree/usr/libexec/prism/ | head -20
@@ -143,7 +148,6 @@ jobs:
           # 用 SDK 自带的 apk mkpkg + 私钥签名，产出可直接 apk add 的包
           APKBIN=/tmp/sdk/staging_dir/host/bin/apk
           KEY=/tmp/sdk/private-key.pem
-          VER="2.0.0-r27"
           # 设备实际架构是 aarch64_cortex-a53（SDK 默认 generic 会被 apk 拒绝）
           APK_ARCH="${APK_ARCH:-aarch64_cortex-a53}"
           cat > /tmp/post-install.sh <<'EOS'
@@ -189,7 +193,7 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r27.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r28.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
