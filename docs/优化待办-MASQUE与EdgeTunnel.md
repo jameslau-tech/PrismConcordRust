@@ -62,8 +62,14 @@ tun.inet6-address: key is not supported ... TUN captures other traffic than the 
 the external controller at 0.0.0.0:9090 has no secret
 ```
 
-前两条不只是噪音：说明 concord 没按 profile 的 TUN 地址生效，实际捕获范围与预期不同；
-第三条是安全暴露（9090 无 secret）。
+**前两条已在 r32 修掉**：`prism-ctl` 生成配置时硬编码写这两个 mihomo 专属字段，与 profile 无关
+（改 profile 无效），现在构建阶段整段删除。注意 r31 是坏包：只删了 `printf` 留下一空 `if` 块，
+ash 报 `unexpected "fi"`，`prism-ctl` 生成配置失败导致核心起不来；r32 改为连同 `if/fi` 整块删除。
+
+**第三条按用户决定保持现状**：`prism-ctl` 支持 `uci prism.config.ctrl_secret`（非空即写
+`secret: "..."`），但设置后面板必须先填密钥才能连后端，而 `config.js` 只注入了
+`defaultBackendURL`，会失去"打开即用"。要做得先确认 metacubexd 能否在
+`__METACUBEXD_CONFIG__` 里预置 secret。
 
 ## P4 长效指标采样
 
