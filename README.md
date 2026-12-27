@@ -81,12 +81,10 @@ apk 必须由 SDK 编译（Makefile 里有 `Build/Compile`，要编 `src/prism-m
 - [x] 三仓库源码核对、接口契约梳理（见 `docs/可行性方案.md`）
 - [x] 项目骨架
 - [x] 地基：上游 commit 与二进制来源（见 `docs/ADR-0001-地基决策.md`、`core/upstream.lock`）
-- [x] M1 的 prism 补丁已生成（`prism/patches/` 6 个，含诊断页原生支持；本地 `git apply` + `dash -n` + JS 括号校验通过，尚未上机）
-- [x] M0/M1 上机材料（3 个脚本 + 清单）
-- [x] CI workflow（`sec-ci.yml`，尚未首次运行）
-- [ ] M0 冒烟（前置：设备有 `libstdc++.so.6` / `libgcc_s.so.1`）
-- [ ] M1 上机验证（切内核后 `prism-ctl status` / nft / ip rule 正常）
-- [ ] M2 面板（软链即可）
+- [x] M0 冒烟：2026-12-27 在 ZX279133 实机通过（musl 兼容、`concord run -h` 正常、API 200）
+- [x] M1 上机验证：`core_type=concord`、`running=true`、pid 正确、`tun_up=true`、`api=200`
+- [ ] M2 面板（需先装 metacubexd；`/etc/prism/ui` 当前为空）
+- [ ] M3 硬件加密
 - [x] M3 的 `sec/` crate 骨架（UAPI 常量 + ioctl + AEAD 门面；**未编译验证**，本机无 Rust 工具链）
 - [ ] M3 硬件路径（arena mmap + `ZxOp` 提交）
 

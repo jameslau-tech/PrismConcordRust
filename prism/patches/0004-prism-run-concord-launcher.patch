@@ -1,8 +1,6 @@
-diff --git a/root/usr/libexec/prism/prism-run b/root/usr/libexec/prism/prism-run
-index ce1d2f9..3536d23 100644
 --- a/root/usr/libexec/prism/prism-run
 +++ b/root/usr/libexec/prism/prism-run
-@@ -25,6 +25,17 @@ trap 'forward_stop' TERM INT
+@@ -25,6 +25,22 @@
  
  if [ "$CORE_TYPE" = "singbox" ]; then
  	"$CORE_BIN" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color &
@@ -15,7 +13,12 @@ index ce1d2f9..3536d23 100644
 +	# 面板可能落在 storage_dir（默认 /etc/prism/ui）或 runtime 下，优先前者。
 +	CONCORD_UI="$(uci -q get prism.config.storage_dir 2>/dev/null || echo /etc/prism)/ui"
 +	[ -d "$CONCORD_UI" ] || CONCORD_UI="$RUNTIME_DIR/ui"
-+	[ -d "$CONCORD_UI" ] && ln -sfn "$CONCORD_UI" "$CONCORD_HOME/ui"
++	if [ -d "$CONCORD_UI" ]; then
++		# concord 的 external-ui 校验会拒绝符号链接（path crosses a symlink: ui），
++		# 必须放真实目录；面板只有几 MB，放 tmpfs 可以接受。
++		rm -rf "$CONCORD_HOME/ui"
++		cp -a "$CONCORD_UI" "$CONCORD_HOME/ui"
++	fi
 +	"$CORE_BIN" run -d "$CONCORD_HOME" -c "$RUNTIME_DIR/config.yaml" &
  else
  	"$CORE_BIN" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml" &

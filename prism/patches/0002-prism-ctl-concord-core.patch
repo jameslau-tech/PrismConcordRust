@@ -1,8 +1,16 @@
-diff --git a/root/usr/libexec/prism/prism-ctl b/root/usr/libexec/prism/prism-ctl
-index 27df123..0789d9d 100644
 --- a/root/usr/libexec/prism/prism-ctl
 +++ b/root/usr/libexec/prism/prism-ctl
-@@ -162,6 +162,16 @@ probe_core_version() {
+@@ -32,7 +32,8 @@
+ 	local p comm seen=""
+ 	for p in \
+ 		$(pgrep -f "[-][d] ${RUNTIME_DIR} [-][f] ${RUNTIME_DIR}/[c]onfig[.]yaml" 2>/dev/null || true) \
+-		$(pgrep -f "[r]un -D ${RUNTIME_DIR} -c ${RUNTIME_DIR}/[c]onfig[.]json" 2>/dev/null || true); do
++		$(pgrep -f "[r]un -D ${RUNTIME_DIR} -c ${RUNTIME_DIR}/[c]onfig[.]json" 2>/dev/null || true) \
++		$(pgrep -f "[r]un [-][d] ${RUNTIME_DIR}/[c]oncord [-][c] ${RUNTIME_DIR}/[c]onfig[.]yaml" 2>/dev/null || true); do
+ 		[ "$p" != "$$" ] && [ "$p" != "${PPID:-0}" ] || continue
+ 		case " $seen " in *" $p "*) continue ;; esac
+ 		if [ -r "/proc/$p/comm" ]; then
+@@ -162,6 +163,16 @@
  		fi
  	fi
  	case "$bin" in
@@ -19,7 +27,7 @@ index 27df123..0789d9d 100644
  		*sing-box*|*singbox*)
  			out="$(MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1 "$bin" version 2>/dev/null || true)"
  			[ -n "$out" ] || out="$(MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1 "$bin" -v 2>/dev/null || true)"
-@@ -912,6 +922,7 @@ load_uci_cfg() {
+@@ -912,6 +923,7 @@
  	config_get CFG_CORE_TYPE config core_type "mihomo"
  	case "$CFG_CORE_TYPE" in
  		singbox|sing-box) CFG_CORE_TYPE="singbox" ;;
@@ -27,7 +35,7 @@ index 27df123..0789d9d 100644
  		*) CFG_CORE_TYPE="mihomo" ;;
  	esac
  	config_get CFG_MODE config mode "rule"
-@@ -921,6 +932,8 @@ load_uci_cfg() {
+@@ -921,6 +933,8 @@
  	config_get CFG_CORE_MODE config core_mode "github"
  	config_get CFG_MIHOMO_CORE_PATH config core_path "/etc/prism/core/mihomo"
  	config_get CFG_SINGBOX_CORE_PATH config singbox_core_path "/etc/prism/core/sing-box"
@@ -36,7 +44,7 @@ index 27df123..0789d9d 100644
  	config_get CFG_MIHOMO_GH_REPO config github_repo "v62p7w24s9-pixel/mihomo-zte"
  	config_get CFG_SINGBOX_GH_REPO config singbox_github_repo "v62p7w24s9-pixel/sing-box-zte"
  	config_get CFG_GH_CHANNEL config github_channel "stable"
-@@ -955,7 +968,15 @@ load_uci_cfg() {
+@@ -955,7 +969,15 @@
  	config_get CFG_MIHOMO_SUB_UA config sub_ua "clash.meta"
  	config_get CFG_SINGBOX_SUB_URL config singbox_sub_url ""
  	config_get CFG_SINGBOX_SUB_UA config singbox_sub_ua "sing-box"
@@ -53,7 +61,7 @@ index 27df123..0789d9d 100644
  		CFG_CORE_LABEL="sing-box"
  		CFG_CORE_PATH="${CFG_SINGBOX_CORE_PATH:-/etc/prism/core/sing-box}"
  		CFG_GH_REPO="${CFG_SINGBOX_GH_REPO:-v62p7w24s9-pixel/sing-box-zte}"
-@@ -1128,7 +1149,14 @@ safe_profile_target_path() {
+@@ -1128,7 +1150,14 @@
  resolve_core_bin() {
  	[ "${UCI_CFG_LOADED:-0}" = "1" ] || load_uci_cfg
  	local c
@@ -69,7 +77,7 @@ index 27df123..0789d9d 100644
  		for c in "$CFG_CORE_PATH" "/etc/prism/core/sing-box" "/usr/bin/sing-box" "/usr/sbin/sing-box"; do
  			if [ -n "$c" ] && [ -x "$c" ]; then
  				printf '%s\n' "$c"
-@@ -4057,7 +4085,14 @@ validate_json_profile_structure() {
+@@ -4057,7 +4086,14 @@
  
  resolve_core_bin_for_type() {
  	local want_type="${1:-$CFG_CORE_TYPE}" c
@@ -85,7 +93,7 @@ index 27df123..0789d9d 100644
  		for c in "$CFG_SINGBOX_CORE_PATH" "/etc/prism/core/sing-box" "/usr/bin/sing-box" "/usr/sbin/sing-box"; do
  			if [ -n "$c" ] && [ -x "$c" ]; then
  				printf '%s\n' "$c"
-@@ -4319,7 +4354,11 @@ cmd_validate_profile() {
+@@ -4319,7 +4355,11 @@
  		fi
  		write_runtime_yaml_to "$src_file" "$test_dir/config.yaml" 0
  		[ "$cleanup_stage" -eq 1 ] && rm -f "$stage_src" 2>/dev/null || true
@@ -98,7 +106,7 @@ index 27df123..0789d9d 100644
  		rm -rf "$test_dir"
  	fi
  
-@@ -4805,6 +4844,11 @@ resolve_target_core_context() {
+@@ -4805,6 +4845,11 @@
  			WANT_CORE_PATH="${CFG_SINGBOX_CORE_PATH:-/etc/prism/core/sing-box}"
  			WANT_GH_REPO="${CFG_SINGBOX_GH_REPO:-v62p7w24s9-pixel/sing-box-zte}"
  			;;
@@ -110,7 +118,7 @@ index 27df123..0789d9d 100644
  		mihomo)
  			WANT_CORE_TYPE="mihomo"
  			WANT_CORE_PATH="${CFG_MIHOMO_CORE_PATH:-/etc/prism/core/mihomo}"
-@@ -4823,6 +4867,12 @@ detect_elf_core_type() {
+@@ -4823,6 +4868,12 @@
  	DETECTED_CORE_TYPE=""
  	[ -s "$bin" ] || return 1
  	chmod 0755 "$bin" 2>/dev/null || return 1
@@ -123,7 +131,7 @@ index 27df123..0789d9d 100644
  	out="$(MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1 "$bin" -v 2>&1)" || out=""
  	if [ -z "$out" ] || printf '%s\n' "$out" | grep -Eiq '(unknown flag|unknown shorthand|flag provided but not defined)'; then
  		out="$(MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1 "$bin" version 2>&1)" || out=""
-@@ -4891,12 +4941,18 @@ verify_and_stage_core_elf() {
+@@ -4891,12 +4942,18 @@
  		fi
  	fi
  	chmod 0755 "$stage_bin"
@@ -148,7 +156,7 @@ index 27df123..0789d9d 100644
  		fi
  	fi
  	if [ "$expect_type" = "singbox" ] && printf '%s\n' "$ver_out" | grep -Eq '^(Mihomo|Clash)'; then
-@@ -5019,6 +5075,7 @@ pick_arm64_asset_url() {
+@@ -5019,6 +5076,7 @@
  	local urls="$1" want_type="${2:-${WANT_CORE_TYPE:-}}" pfx="" u=""
  	case "$want_type" in
  		singbox|sing-box) pfx='/(sing-box|singbox)[^/]*' ;;
@@ -156,7 +164,7 @@ index 27df123..0789d9d 100644
  		mihomo) pfx='/(mihomo|clash)[^/]*' ;;
  	esac
  	if [ -n "$pfx" ]; then
-@@ -5689,7 +5746,7 @@ cmd_diag() {
+@@ -5689,7 +5747,7 @@
  cmd_status() {
  	load_uci_cfg
  	local running=0 pid="" core_bin="" core_ver="" core_bytes=0 npu_raw="" mem_json="{}" ctrl_up=0 ui_ok=0 last_err=""
@@ -165,7 +173,7 @@ index 27df123..0789d9d 100644
  	pid="$(prism_core_pid)"
  	[ -n "$pid" ] && running=1
  
-@@ -5701,7 +5758,15 @@ cmd_status() {
+@@ -5701,7 +5759,15 @@
  		sb_ver="$(probe_core_version "$sb_bin" || echo 'installed')"
  		sb_bytes="$(file_size_bytes "$sb_bin")"
  	fi
@@ -182,7 +190,7 @@ index 27df123..0789d9d 100644
  		core_bin="$sb_bin"
  		core_ver="$sb_ver"
  		core_bytes="$sb_bytes"
-@@ -5772,6 +5837,9 @@ cmd_status() {
+@@ -5772,6 +5838,9 @@
  	json_add_string singbox_bin "${sb_bin:-}"
  	json_add_string singbox_version "$sb_ver"
  	json_add_int singbox_bytes "${sb_bytes:-0}"
