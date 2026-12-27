@@ -55,8 +55,10 @@ jobs:
           cd /tmp/sdk
           make defconfig
           make package/luci-app-prism/compile V=s
-          echo "--- prism-mem 位置 ---"
-          find /tmp/sdk/build_dir -type f -name 'prism-mem' -exec file {} \; | head
+          echo "=== build_dir 下的包目录 ==="
+          find /tmp/sdk/build_dir -maxdepth 3 -type d -name 'luci-app-prism*' | head
+          echo "=== prism-mem（用 -ls，SDK 里没有 file 命令）==="
+          find /tmp/sdk/build_dir -type f -name 'prism-mem' -ls | head
 
       - name: 组装完整安装树
         run: |
@@ -64,6 +66,8 @@ jobs:
           PKG=/tmp/zwrt/package/fxfall/luci-app-prism
           MEM=$(find /tmp/sdk/build_dir -type f -name 'prism-mem' | head -1)
           echo "prism-mem = ${MEM:-未找到}"
+          # 硬校验：编不出来就让 CI 红，不要产出缺组件的安装树
+          test -n "$MEM" || { echo "ERROR: prism-mem 未被编译，检查 Build/Compile 是否执行"; exit 1; }
           mkdir -p out/tree
           cp -a "$PKG/root" out/tree/
           cp -a "$PKG/htdocs" out/tree/
