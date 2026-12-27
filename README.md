@@ -82,9 +82,12 @@ apk 必须由 SDK 编译（Makefile 里有 `Build/Compile`，要编 `src/prism-m
 - [x] 项目骨架
 - [x] 地基：上游 commit 与二进制来源（见 `docs/ADR-0001-地基决策.md`、`core/upstream.lock`）
 - [x] M0 冒烟：2026-12-27 在 ZX279133 实机通过（musl 兼容、`concord run -h` 正常、API 200）
-- [x] M1 上机验证：`core_type=concord`、`running=true`、pid 正确、`tun_up=true`、`api=200`
-- [ ] M2 面板（需先装 metacubexd；`/etc/prism/ui` 当前为空）
-- [ ] M3 硬件加密
+- [x] M1 上机验证：`core_type=concord`、`running=true`、`tun_up=true`、`api=200`，代理实测出口日本东京
+- [x] M2 面板：metacubexd 8.2 MB 装入 `/etc/prism/ui`，`/ui/` 返回 200
+- [x] 安装树完整：`prism-mem` 已交叉编译并部署（CI 必须在 .config 里选中包，否则 compile 静默跳过）
+- [x] 稳定性基线：12 分钟采样 RSS 42 MB ±1 MB、线程 3、系统可用内存稳定，无泄漏迹象
+- [ ] M3 硬件加密：`/dev/zx279133-sec` 可用（arena 1 MB / 256 会话 / batch 64 / alg_mask 0x1ffffe），
+      `prism-mem --selftest` PASS；尚缺 Rust 侧 arena mmap 与 ZxOp 提交实现
 - [x] M3 的 `sec/` crate 骨架（UAPI 常量 + ioctl + AEAD 门面；**未编译验证**，本机无 Rust 工具链）
 - [ ] M3 硬件路径（arena mmap + `ZxOp` 提交）
 
