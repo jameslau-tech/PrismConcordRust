@@ -24,7 +24,9 @@
 
 ```
 PrismConcordRust/
-├── .github/workflows/sec-ci.yml  CI：host 单测 + aarch64-musl 硬件路径类型检查
+├── .github/workflows/
+│   ├── sec-ci.yml          CI：host 单测 + aarch64-musl 硬件路径类型检查
+│   └── build-apk.yml       出 apk（SDK 编译）+ 覆盖式安装树 tar.gz
 ├── docs/                  设计与调研
 │   ├── 可行性方案.md       三仓库契约对照、分档路线、8 处补丁、验证路径
 │   ├── ADR-0001-地基决策.md 上游版本 pin、二进制来源、体积预算、许可合规
@@ -39,6 +41,7 @@ PrismConcordRust/
 ├── scripts/               上机与构建脚本
 │   ├── m0-smoke.sh         设备侧：依赖/空间检查 → 装二进制 → 切内核 → 验证
 │   ├── m1-apply-patches.sh 构建机：对 ZWRT 源码树打 6 个补丁
+│   ├── m1-overlay-files.sh 设备侧：覆盖式安装（纯脚本包，秒级回滚，替代装 apk）
 │   └── device-check.sh     设备侧：只读采集状态，判断 M0/M1 是否通过
 └── dist/                  ipk / 二进制产物（不入库）
 ```
@@ -61,6 +64,17 @@ PrismConcordRust/
 | 正式二进制 | 自建静态裁剪版，目标 ≤ 15 MiB（`xtask dist` + musl-cross，musl 必带 `jemalloc`） |
 | 部署方式 | 核心**不进固件**（官方产物 32.3 MiB > 48 MiB 的 kernel 槽位），走 prism 上传/下载或 `/tmp` |
 | 许可证 | GPL-3.0：再分发须附 LICENSE 与源码获取方式，我们的补丁同样以 GPL-3.0 发布 |
+
+## 关于产物格式（OpenWrt 25.12 用 apk）
+
+| 东西 | 是不是 apk | 怎么上机 |
+|---|---|---|
+| concord 内核 | 不是，裸 ELF | `scp` 到 `/etc/prism/core/concord`（M0） |
+| 本项目的 6 个 prism 补丁 | 纯脚本改动 | ① 覆盖文件，秒级回滚（`m1-overlay-files.sh`）② 装 apk（正式） |
+| luci-app-prism | 是 | `apk add --allow-untrusted` |
+
+apk 必须由 SDK 编译（Makefile 里有 `Build/Compile`，要编 `src/prism-mem.c`），
+见 `.github/workflows/build-apk.yml`。
 
 ## 当前状态
 

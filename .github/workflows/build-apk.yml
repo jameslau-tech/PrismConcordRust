@@ -1,0 +1,75 @@
+name: build-apk
+
+# 目标：在 Linux 上产出两样东西
+#   1. luci-app-prism 的 apk（OpenWrt 25.12 起用 apk 格式）—— 正式安装用
+#   2. luci-app-prism-overlay.tar.gz（打完补丁的 root/ + htdocs/ 文件树）—— 覆盖式快速验证用
+#
+# 为什么必须用 SDK 编译：这个包不全是脚本，Makefile 里有 Build/Compile，
+# 会用 $(TARGET_CC) 编译 src/prism-mem.c，所以不能手工打包，必须有 aarch64 工具链。
+#
+# 镜像 openwrt/sdk:aarch64_cortex-a53-openwrt-25.12 对应 ZX279133（Cortex-A53）。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'prism/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: luci-app-prism (aarch64_cortex-a53, 25.12)
+    runs-on: ubuntu-latest
+    container:
+      image: openwrt/sdk:aarch64_cortex-a53-openwrt-25.12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+
+      - name: 取上游包源码并打补丁
+        run: |
+          set -eu
+          git clone --depth 1 --filter=blob:none --sparse \
+            -b next https://github.com/fxfall/ZWRT /tmp/zwrt
+          cd /tmp/zwrt
+          git sparse-checkout set package/fxfall/luci-app-prism
+
+          for p in "$GITHUB_WORKSPACE"/src/prism/patches/0*.patch; do
+            echo "==> apply $(basename "$p")"
+            git apply --directory=package/fxfall/luci-app-prism "$p"
+          done
+
+          echo "--- 改后校验：concord 分支已就位 ---"
+          grep -c 'concord' package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
+
+      - name: 放入 SDK 并编译
+        run: |
+          set -eu
+          cp -a /tmp/zwrt/package/fxfall/luci-app-prism /home/build/openwrt/package/
+          cd /home/build/openwrt
+          make defconfig
+          make package/luci-app-prism/compile V=s
+
+      - name: 打包覆盖式安装树
+        run: |
+          set -eu
+          cd /tmp/zwrt/package/fxfall
+          tar czf /home/build/openwrt/luci-app-prism-overlay.tar.gz \
+            luci-app-prism/root luci-app-prism/htdocs
+          ls -l /home/build/openwrt/luci-app-prism-overlay.tar.gz
+
+      - name: 列出产物
+        run: |
+          find /home/build/openwrt/bin/packages -name '*.apk' -o -name '*.ipk' | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-prism-concord
+          path: |
+            /home/build/openwrt/bin/packages/**/*.apk
+            /home/build/openwrt/bin/packages/**/*.ipk
+            /home/build/openwrt/luci-app-prism-overlay.tar.gz
+          if-no-files-found: error
+          retention-days: 30
