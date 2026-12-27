@@ -20,7 +20,11 @@ pub const DIR_DECRYPT: u32 = 1;
 pub const MAX_BATCH: u32 = 64;
 pub const MAX_KEY_SIZE: usize = 64;
 pub const MAX_SESSIONS: u32 = 256;
+/// 槽几何的下限；驱动回报的 `slot_size` 小于它时按 [`DEFAULT_SLOT_SIZE`] 处理。
+pub const MIN_SLOT_SIZE: u32 = 4_096;
 pub const DEFAULT_SLOT_SIZE: u32 = 65_536;
+/// AAD 区容量（每槽 64 B）：SS/SS2022 的 AAD 最长 16 B，留足余量。
+pub const MAX_AAD_LEN: usize = 64;
 pub const MAX_DATA_LEN: u32 = 65_280;
 pub const MIN_ARENA_SIZE: u32 = 65_536;
 pub const DEFAULT_ARENA_SIZE: u32 = 1_048_576;

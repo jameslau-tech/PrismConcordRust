@@ -2,18 +2,16 @@
 //!
 //! # 状态
 //!
-//! 这是**骨架**（M3 之前）。已完成：
+//! M3 已完成：
 //! - [x] UAPI 常量、`#[repr(C)]` 结构体与编译期尺寸断言
 //! - [x] `/dev/zx279133-sec` 打开、GET_INFO、会话申请/释放、arena 初始化
+//! - [x] 零拷贝 arena：`INIT_ARENA` → `mmap(MAP_SHARED)` → 按 `slot_size` 切槽 + free-list
+//! - [x] `ZxOp` 填充与 `IOC_SUBMIT_BATCH`（count=1）提交，失败静默回落软件
 //! - [x] AEAD 门面：硬件优先、软件兜底、<128 B 走软件、环境变量关闭
 //!
 //! 未完成：
-//! - [ ] 零拷贝 arena 的 mmap 与槽位管理（`device::Arena::new`）
-//! - [ ] `ZxOp` 填充与 `IOC_SUBMIT_ONE / IOC_SUBMIT_BATCH` 提交（`SecAead::hw`）
 //! - [ ] 接入 Concord：`[patch.crates-io] shadowsocks-crypto`
-//!
-//! 因此 `Device::hw_ready()` 目前恒为 `false`，[`AeadCipher::new`] 永远返回软件实现——
-//! 行为正确，只是还没有硬件加速。
+//! - [ ] 多 op 批提交（驱动支持 64/次，当前逐包提交）
 //!
 //! # 与 mihomo-zte 的对应关系
 //!
@@ -59,6 +57,19 @@ static DEVICE: OnceLock<Option<Arc<Device>>> = OnceLock::new();
 /// 进程级单例：第一次调用时尝试打开设备，失败则永久缓存 `None`。
 pub fn global_device() -> Option<Arc<Device>> {
     DEVICE.get_or_init(|| Device::open().ok().map(Arc::new)).clone()
+}
+
+static ARENA: OnceLock<Option<Arc<Arena>>> = OnceLock::new();
+
+/// 进程级 arena 单例：设备不可用、arena 建不起来（mmap 失败等）时缓存 `None`，
+/// 之后所有 [`AeadCipher::new`] 都安静地走软件实现。
+pub fn global_arena() -> Option<Arc<Arena>> {
+    ARENA
+        .get_or_init(|| {
+            let dev = global_device()?;
+            Arena::new(dev, recommended_arena_size(mem_total_kib())).ok().map(Arc::new)
+        })
+        .clone()
 }
 
 /// `/proc/meminfo` 的 `MemTotal`（KiB）；非 Linux 返回 0。
@@ -113,7 +124,8 @@ mod tests {
 
     #[test]
     fn device_absent_is_not_fatal() {
-        // 开发机 / CI 上没有 /dev/zx279133-sec，必须优雅返回 None。
-        let _ = global_device();
+        // 开发机 / CI 上没有 /dev/zx279133-sec，必须优雅返回 None（device 与 arena 都是）。
+        assert!(global_device().is_none());
+        assert!(global_arena().is_none());
     }
 }

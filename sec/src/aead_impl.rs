@@ -16,7 +16,9 @@ use aead::generic_array::GenericArray;
 use aead::{Aead, AeadCore, Nonce, Payload};
 use aes_gcm::{Aes128Gcm, Aes256Gcm, KeyInit};
 
-use crate::device::Device;
+use crate::device::{Arena, Device};
+#[cfg(all(feature = "hardware", target_os = "linux", target_arch = "aarch64"))]
+use crate::device::{AAD_OFF, DATA_OFF};
 use crate::uapi;
 
 /// 软件 AES-GCM 兜底实现。
@@ -61,13 +63,19 @@ impl SoftAead {
 /// 绑定一个硬件会话的 AEAD；Drop 时归还会话槽。
 pub struct SecAead {
     dev: Arc<Device>,
+    /// 硬件提交用的零拷贝 arena。非硬件目标上 `hw` 不会被编译，因此这里不会被读。
+    #[cfg_attr(
+        not(all(feature = "hardware", target_os = "linux", target_arch = "aarch64")),
+        allow(dead_code)
+    )]
+    arena: Arc<Arena>,
     sess_id: u32,
     soft: SoftAead,
     min_hw: usize,
 }
 
 impl SecAead {
-    pub fn new(dev: Arc<Device>, key: &[u8], min_hw: usize) -> io::Result<Self> {
+    pub fn new(dev: Arc<Device>, arena: Arc<Arena>, key: &[u8], min_hw: usize) -> io::Result<Self> {
         let alg = uapi::alg_for_aes_gcm_key(key.len()).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "unsupported AES-GCM key length")
         })?;
@@ -75,22 +83,85 @@ impl SecAead {
             io::Error::new(io::ErrorKind::InvalidInput, "unsupported AES-GCM key length")
         })?;
         let sess_id = dev.alloc_session(alg, key)?;
-        Ok(Self { dev, sess_id, soft, min_hw })
+        Ok(Self { dev, arena, sess_id, soft, min_hw })
     }
 
     pub fn session_id(&self) -> u32 {
         self.sess_id
     }
 
-    /// 硬件加解密。骨架阶段固定返回 Unsupported，因此调用方总是回落到软件。
-    fn hw(&self, _nonce: &[u8], _msg: &[u8], _aad: &[u8], _dir: u32) -> io::Result<Vec<u8>> {
-        // TODO(M3)：
-        //   1. 从 Arena 取一个空槽（按 slot_size 步进），把 msg / aad 拷进去；
-        //   2. 填 ZxOp { sess_id, dir, tag_len: 16, aad_len, data_off, aad_off,
-        //               payload_len, iv }；
-        //   3. 单包用 IOC_SUBMIT_ONE，凑批用 IOC_SUBMIT_BATCH（最多 64 个 op）；
-        //   4. 读回 op.status，成功则拷出结果并归还槽；失败返回 Err 交给上层回退。
-        Err(io::Error::new(io::ErrorKind::Unsupported, "SEC submit not implemented (M3)"))
+    /// 硬件加解密：从 arena 取槽 → 填 `ZxOp` → `SUBMIT_BATCH(count=1)` → 读回结果。
+    ///
+    /// 任何一步失败都返回 `Err`，由 [`SecAead::encrypt_bytes`] / [`SecAead::decrypt_bytes`]
+    /// 静默回落到软件实现——硬件不是正确性依赖。
+    ///
+    /// 与内核 ABI 对齐的细节（都是与 `zx-sec-ctl` 反汇编逐一核对过的）：
+    /// - `payload_len` 是**明文**长度，密文长度为 `payload_len + tag_len`；
+    /// - 输出原地写回 `data_off`，`dst_off = 0`、`flags = 0`；
+    /// - 认证失败时 ioctl 返回 0，`op.status` 为 `-EBADMSG(-74)`。
+    #[cfg(all(feature = "hardware", target_os = "linux", target_arch = "aarch64"))]
+    fn hw(&self, nonce: &[u8], buf: &[u8], aad: &[u8], dir: u32) -> io::Result<Vec<u8>> {
+        if nonce.len() != uapi::NONCE_LEN {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "nonce must be 12 bytes"));
+        }
+        if aad.len() > uapi::MAX_AAD_LEN {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "aad too long for arena slot"));
+        }
+        let plain_len = match dir {
+            uapi::DIR_ENCRYPT => buf.len(),
+            _ => buf
+                .len()
+                .checked_sub(uapi::TAG_LEN)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "short ciphertext"))?,
+        };
+        if plain_len > self.arena.max_payload() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "payload exceeds slot capacity"));
+        }
+
+        let slot = self
+            .arena
+            .acquire()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "no free arena slot"))?;
+        if !slot.write(AAD_OFF, aad) || !slot.write(DATA_OFF, buf) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "payload exceeds slot capacity"));
+        }
+
+        let mut iv = [0u8; 16];
+        iv[..uapi::NONCE_LEN].copy_from_slice(nonce);
+        let mut op = uapi::ZxOp {
+            sess_id: self.sess_id,
+            dir: dir as u8,
+            tag_len: uapi::TAG_LEN as u8,
+            aad_len: aad.len() as u16,
+            data_off: slot.data_offset(),
+            dst_off: 0,
+            aad_off: slot.aad_offset(),
+            payload_len: plain_len as u32,
+            flags: 0,
+            status: 0,
+            iv,
+            user_cookie: 0,
+            reserved: 0,
+        };
+        self.arena.submit(&mut op)?;
+        if op.status != 0 {
+            return Err(io::Error::from_raw_os_error(-op.status));
+        }
+
+        let out_len = match dir {
+            uapi::DIR_ENCRYPT => plain_len + uapi::TAG_LEN,
+            _ => plain_len,
+        };
+        slot.read(DATA_OFF, out_len)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "arena read out of range"))
+    }
+
+    #[cfg(not(all(feature = "hardware", target_os = "linux", target_arch = "aarch64")))]
+    fn hw(&self, _nonce: &[u8], _buf: &[u8], _aad: &[u8], _dir: u32) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "SEC submit requires linux/aarch64 + feature=hardware",
+        ))
     }
 
     pub fn encrypt_bytes(&self, nonce: &[u8], msg: &[u8], aad: &[u8]) -> aead::Result<Vec<u8>> {
@@ -127,15 +198,13 @@ pub enum AeadCipher {
 }
 
 impl AeadCipher {
-    /// 优先硬件；环境变量关闭、设备不可用或 hw_ready=false 时返回软件实现。
+    /// 优先硬件；环境变量关闭、设备不可用或 arena 建不起来时返回软件实现。
     pub fn new(key: &[u8]) -> aead::Result<Self> {
         let soft = SoftAead::new(key)?;
         if crate::hw_enabled() {
-            if let Some(dev) = crate::global_device() {
-                if dev.hw_ready() {
-                    if let Ok(hw) = SecAead::new(dev, key, uapi::MIN_HW_BYTES) {
-                        return Ok(Self::Hw(hw));
-                    }
+            if let Some(arena) = crate::global_arena() {
+                if let Ok(hw) = SecAead::new(arena.device(), arena.clone(), key, uapi::MIN_HW_BYTES) {
+                    return Ok(Self::Hw(hw));
                 }
             }
         }

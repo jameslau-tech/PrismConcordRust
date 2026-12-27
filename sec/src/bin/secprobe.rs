@@ -1,0 +1,181 @@
+//! 真机自检：`cargo build --features hardware --target aarch64-unknown-linux-musl --bin secprobe`
+//!
+//! 一次性验证 M3 的 arena + 硬件提交是否正确：
+//! 1. 设备 / arena 几何是否与驱动回报一致；
+//! 2. 硬件加解密是否与软件实现**逐字节一致**（AES-256-GCM）；
+//! 3. 认证失败是否被硬件拒绝（篡改 tag）；
+//! 4. 并发跑一轮后槽位是否全部归还（无泄漏）；
+//! 5. 顺便打一条吞吐对比，方便决定 `MIN_HW_BYTES` 是否合理。
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use concord_sec::{global_arena, global_device, mem_total_kib, recommended_arena_size, uapi};
+use concord_sec::{AeadCipher, SoftAead};
+
+fn main() {
+    let mut failed = 0usize;
+
+    let dev = match global_device() {
+        Some(d) => d,
+        None => {
+            println!("[FAIL] 打不开 {}", uapi::DEV_PATH);
+            std::process::exit(2);
+        }
+    };
+    let info = dev.info();
+    println!(
+        "[OK]   device abi={} queue_depth={} max_batch={} max_op_len={} max_sessions={} alg_mask=0x{:x}",
+        info.abi_version,
+        info.queue_depth,
+        info.max_batch,
+        info.max_op_len,
+        info.max_sessions,
+        info.alg_mask
+    );
+
+    let arena = match global_arena() {
+        Some(a) => a,
+        None => {
+            println!("[FAIL] arena 初始化/mmap 失败");
+            std::process::exit(2);
+        }
+    };
+    println!(
+        "[OK]   arena {} B, slot_size={} B, slots={}, max_payload={} B (recommended={} B, mem_total={} KiB)",
+        arena.arena_len(),
+        arena.slot_size(),
+        arena.nslots(),
+        arena.max_payload(),
+        recommended_arena_size(mem_total_kib()),
+        mem_total_kib()
+    );
+    println!("[i]    free slots at start: {}", arena.free_slots());
+
+    let key = [0x42u8; 32];
+    let cipher = AeadCipher::new(&key).expect("AeadCipher::new");
+    let soft = SoftAead::new(&key).expect("SoftAead::new");
+    println!("[i]    is_hardware = {}", cipher.is_hardware());
+    if !cipher.is_hardware() {
+        println!("[FAIL] 没有走硬件路径（检查 PRISM_NO_HW_SEC / 会话槽 / arena）");
+        failed += 1;
+    }
+
+    // ---- 1. 逐字节对拍：硬件 vs 软件 ----
+    for &(len, aad_len) in &[(128usize, 0usize), (1408, 2), (4096, 16), (16384, 2)] {
+        let aad = vec![0xA7u8; aad_len];
+        let mut pt = vec![0u8; len];
+        for (i, b) in pt.iter_mut().enumerate() {
+            *b = (i * 31 % 251) as u8;
+        }
+        let nonce = [0x11u8; uapi::NONCE_LEN];
+
+        let hw_ct = match cipher.encrypt_bytes(&nonce, &pt, &aad) {
+            Ok(v) => v,
+            Err(_) => {
+                println!("[FAIL] encrypt {len} B 失败");
+                failed += 1;
+                continue;
+            }
+        };
+        let sw_ct = soft.encrypt(&nonce, &pt, &aad).expect("soft encrypt");
+        if hw_ct != sw_ct {
+            println!("[FAIL] encrypt {len} B 与软件实现不一致");
+            failed += 1;
+            continue;
+        }
+
+        let back = match cipher.decrypt_bytes(&nonce, &hw_ct, &aad) {
+            Ok(v) => v,
+            Err(_) => {
+                println!("[FAIL] decrypt {len} B 失败");
+                failed += 1;
+                continue;
+            }
+        };
+        if back != pt {
+            println!("[FAIL] decrypt {len} B 明文不一致");
+            failed += 1;
+            continue;
+        }
+
+        // 篡改 tag 必须报错（硬件返回 -EBADMSG 或回落软件后校验失败）
+        let mut bad = hw_ct.clone();
+        let n = bad.len();
+        bad[n - 1] ^= 0x01;
+        if cipher.decrypt_bytes(&nonce, &bad, &aad).is_ok() {
+            println!("[FAIL] 篡改 tag 未被拒绝（{len} B）");
+            failed += 1;
+            continue;
+        }
+
+        println!("[OK]   AES-256-GCM {len} B (aad={aad_len}) 硬件 == 软件，篡改被拒绝");
+    }
+
+    // ---- 2. 并发 + 槽位泄漏检查 ----
+    {
+        let cipher = Arc::new(AeadCipher::new(&key).expect("AeadCipher::new"));
+        let mut handles = Vec::new();
+        for t in 0..4u8 {
+            let c = cipher.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut nonce = [0u8; uapi::NONCE_LEN];
+                nonce[0] = t;
+                let pt = vec![t; 2048];
+                for _ in 0..64 {
+                    let ct = c.encrypt_bytes(&nonce, &pt, b"\x00\x08").expect("enc");
+                    let back = c.decrypt_bytes(&nonce, &ct, b"\x00\x08").expect("dec");
+                    assert_eq!(back, pt);
+                }
+            }));
+        }
+        let mut join_err = false;
+        for h in handles {
+            if h.join().is_err() {
+                join_err = true;
+            }
+        }
+        let free = arena.free_slots();
+        if join_err || free != arena.nslots() as usize {
+            println!("[FAIL] 并发后槽位泄漏：free={} / total={}", free, arena.nslots());
+            failed += 1;
+        } else {
+            println!("[OK]   4 线程 × 64 次往返，槽位全部归还（{free}/{}）", arena.nslots());
+        }
+    }
+
+    // ---- 3. 吞吐粗测（1 核，含拷入拷出与 Vec 分配） ----
+    for &len in &[1408usize, 16384] {
+        let nonce = [0x22u8; uapi::NONCE_LEN];
+        let pt = vec![0x5Au8; len];
+        let iter = 2000;
+
+        let t0 = Instant::now();
+        for _ in 0..iter {
+            let ct = cipher.encrypt_bytes(&nonce, &pt, b"").expect("enc");
+            std::hint::black_box(&ct);
+        }
+        let hw = t0.elapsed().as_secs_f64();
+
+        let t0 = Instant::now();
+        for _ in 0..iter {
+            let ct = soft.encrypt(&nonce, &pt, b"").expect("enc");
+            std::hint::black_box(&ct);
+        }
+        let sw = t0.elapsed().as_secs_f64();
+
+        println!(
+            "[i]    {len:>5} B: hw {:>7.1} Mbps / soft {:>7.1} Mbps ({:.2}x)",
+            (len * iter) as f64 * 8.0 / hw / 1e6,
+            (len * iter) as f64 * 8.0 / sw / 1e6,
+            sw / hw
+        );
+    }
+
+    if failed == 0 {
+        println!("\n[PASS] M3 arena + 硬提交自检全部通过");
+    } else {
+        println!("\n[FAIL] {failed} 项未通过");
+        std::process::exit(1);
+    }
+}

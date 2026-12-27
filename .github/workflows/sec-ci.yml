@@ -40,7 +40,7 @@ jobs:
         run: cargo test --all-targets
 
       - name: cargo check (aarch64-musl, hardware path)
-        run: cargo check --features hardware --target aarch64-unknown-linux-musl
+        run: cargo check --all-targets --features hardware --target aarch64-unknown-linux-musl
 
       - name: clippy (advisory)
         continue-on-error: true
