@@ -99,6 +99,36 @@ jobs:
               i += 1
           open(p, "w", encoding="utf-8").write("".join(out))
           print("prism-ctl lines:", len(src), "->", len(out))
+
+          # 让 profile 里的 dns.fake-ip-filter / fake-ip-filter-mode 生效：
+          # prism-ctl 会用 uci 的 fakeip_filter 列表整段重建这一节，用户在 yml 里
+          # 写的排除项（含 rule-set: 形式的 mrs 引用）会被全部丢掉。
+          # 在 prism-run 启动 concord 前对生成的配置做覆盖，保持 yml 单一事实来源。
+          p2 = "/tmp/zwrt/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-run"
+          lines2 = open(p2, encoding="utf-8").read().splitlines(True)
+          idx = [i for i, l in enumerate(lines2) if 'CORE_BIN" run -d "$CONCORD_HOME"' in l]
+          assert idx, "concord 启动行未找到"
+          tool = r'''    # profile 里显式声明的 dns.fake-ip-filter / fake-ip-filter-mode 优先：
+    # prism-ctl 生成 DNS 段时会用 uci 的 fakeip_filter 列表整段重建，把用户在 yml
+    # 里写的排除项（含 rule-set 形式的 mrs 引用）全部丢掉。这里在启动前覆盖回来。
+    AP="$(uci -q get prism.config.active_profile 2>/dev/null)"
+    GEN="$RUNTIME_DIR/config.yaml"
+    if [ -n "$AP" ] && [ -f "$AP" ] && [ -f "$GEN" ]; then
+        FILTER="$(awk '/^  fake-ip-filter:/{f=1;next} f&&/^  [A-Za-z]/{f=0} f&&/^[[:space:]]*-/{sub(/^[[:space:]]*-[[:space:]]*/,"");sub(/[[:space:]]*#.*$/,"");gsub(/^"|"$/,"");gsub(/[[:space:]]+$/,"");if(length($0))print}' "$AP")"
+        MODE="$(awk '/^  fake-ip-filter-mode:/{sub(/^[^:]*:[[:space:]]*/,"");print;exit}' "$AP")"
+        if [ -n "$FILTER" ]; then
+            awk -v items="$FILTER" 'BEGIN{n=split(items,a,"\n")} /^  fake-ip-filter:[[:space:]]*$/{print "  fake-ip-filter:"; for(i=1;i<=n;i++) if(a[i]!="") printf "    - \"%s\"\n", a[i]; skip=1; next} skip&&/^    - /{next} skip{skip=0} {print}' "$GEN" > "$GEN.fip"
+            mv "$GEN.fip" "$GEN"
+        fi
+        if [ -n "$MODE" ] && ! grep -q '^  fake-ip-filter-mode:' "$GEN"; then
+            awk -v m="$MODE" '/^  fake-ip-range6:/{print; printf "  fake-ip-filter-mode: %s\n", m; next} {print}' "$GEN" > "$GEN.modefip"
+            mv "$GEN.modefip" "$GEN"
+        fi
+    fi
+'''
+          lines2.insert(idx[0], tool)
+          open(p2, "w", encoding="utf-8").write("".join(lines2))
+          print("prism-run injected at line", idx[0])
           PY
 
       - name: 编译 prism-mem（唯一需要交叉编译的组件）
@@ -159,7 +189,7 @@ jobs:
           mkdir -p out/tree/etc/prism/core
           install -m 0755 /tmp/concord out/tree/etc/prism/core/concord
 
-          VER="2.0.0-r32"
+          VER="2.0.0-r33"
           printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
 
@@ -229,7 +259,7 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r32.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r33.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
@@ -240,6 +270,8 @@ jobs:
             - r31 起不再向 concord 写 mihomo 专属的 `tun.inet4-address` /
               `tun.inet6-address`，启动日志不再有 `unknown key` 与
               `TUN captures other traffic` 两条误导告警
+            - r33 起 profile 里的 `dns.fake-ip-filter` / `fake-ip-filter-mode` 优先，
+              不再被 uci 的 fakeip_filter 列表整段覆盖（支持 `rule-set:` mrs 引用）
             - 依赖：musl 动态产物，需要设备已有 `libstdc++.so.6` / `libgcc_s.so.1`
             - 包用 SDK 私钥签名，设备不认这个 key，所以需要 `--allow-untrusted`
           files: out/*
