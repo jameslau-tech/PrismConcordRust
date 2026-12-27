@@ -45,3 +45,40 @@ jobs:
       - name: clippy (advisory)
         continue-on-error: true
         run: cargo clippy --all-targets -- -D warnings
+
+  # 产出可直接推上设备的静态自检二进制（aarch64-musl）。
+  # 用 rustc 自带的 rust-lld + self-contained musl，不需要额外安装交叉工具链。
+  secprobe:
+    name: build secprobe (aarch64-musl, artifact)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sec
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sec
+          key: secprobe
+
+      - name: Build secprobe
+        run: |
+          SYSROOT=$(rustc --print sysroot)
+          LLD="$SYSROOT/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+          export RUSTFLAGS="-C linker=$LLD -C link-self-contained=yes"
+          cargo build --release --features hardware \
+            --target aarch64-unknown-linux-musl --bin secprobe
+          file target/aarch64-unknown-linux-musl/release/secprobe
+          ls -l target/aarch64-unknown-linux-musl/release/secprobe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: secprobe-aarch64-musl
+          path: sec/target/aarch64-unknown-linux-musl/release/secprobe
+          if-no-files-found: error
