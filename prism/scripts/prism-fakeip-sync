@@ -14,8 +14,8 @@ FILTER="$(awk '
 	f && /^[[:space:]]*-/ {
 		sub(/^[[:space:]]*-[[:space:]]*/, "")
 		sub(/[[:space:]]*#.*$/, "")
-		gsub(/^"|"$/, "")
 		sub(/[[:space:]]+$/, "")
+		gsub(/^"|"$/, "")
 		if (length($0)) print
 	}
 ' "$AP")"
