@@ -1,6 +1,6 @@
 --- a/root/usr/libexec/prism/prism-run
 +++ b/root/usr/libexec/prism/prism-run
-@@ -25,6 +25,28 @@
+@@ -25,6 +25,36 @@
  
  if [ "$CORE_TYPE" = "singbox" ]; then
  	"$CORE_BIN" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color &
@@ -18,6 +18,14 @@
 +		# 必须放真实目录；面板只有几 MB，放 tmpfs 可以接受。
 +		rm -rf "$CONCORD_HOME/ui"
 +		cp -a "$CONCORD_UI" "$CONCORD_HOME/ui"
++		# 面板（metacubexd）默认后端是 127.0.0.1，从别的机器打开会连不上；
++		# 这里改成跟随当前访问地址，用户不必手工填路由器 IP。
++		CTRL_PORT="$(uci -q get prism.config.ctrl_port 2>/dev/null || echo 9090)"
++		printf '%s\n' \
++			"window.__METACUBEXD_CONFIG__ = {" \
++			"  defaultBackendURL: window.location.protocol + '//' + window.location.hostname + ':${CTRL_PORT}'," \
++			"  githubToken: ''," \
++			"}" > "$CONCORD_HOME/ui/config.js"
 +	fi
 +	# 生成的配置里 rule-providers 用 "./xxx.mrs" 相对路径，concord 以 home 为基准解析；
 +	# 与 external-ui 一样，它不接受指向 home 外的符号链接，所以复制真实文件。
