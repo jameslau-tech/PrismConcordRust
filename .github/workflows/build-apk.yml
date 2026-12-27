@@ -144,6 +144,8 @@ jobs:
           APKBIN=/tmp/sdk/staging_dir/host/bin/apk
           KEY=/tmp/sdk/private-key.pem
           VER="2.0.0-r27"
+          # 设备实际架构是 aarch64_cortex-a53（SDK 默认 generic 会被 apk 拒绝）
+          APK_ARCH="${APK_ARCH:-aarch64_cortex-a53}"
           cat > /tmp/post-install.sh <<'EOS'
           #!/bin/sh
           [ -x /etc/init.d/prism ] && /etc/init.d/prism enable
@@ -156,11 +158,11 @@ jobs:
           "$APKBIN" mkpkg \
             --info "name:luci-app-prism" \
             --info "version:${VER}" \
-            --info "arch:aarch64_generic" \
+            --info "arch:${APK_ARCH}" \
             --info "description:LuCI app for prism (bundled concord core)" \
             --info "license:MIT" \
             --info "depends:libc" \
-            --info "depends:libstdc++" \
+            --info "depends:libstdcpp6" \
             --script "post-install:/tmp/post-install.sh" \
             --files out/tree \
             --sign "$KEY" \
