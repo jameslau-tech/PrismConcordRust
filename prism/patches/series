@@ -1,0 +1,6 @@
+0001-config-add-concord-core-type.patch
+0002-prism-ctl-concord-core.patch
+0003-initd-concord-core.patch
+0004-prism-run-concord-launcher.patch
+0005-luci-service-js-concord-option.patch
+0006-luci-diag-js-concord.patch

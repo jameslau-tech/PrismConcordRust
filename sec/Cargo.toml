@@ -1,0 +1,22 @@
+[package]
+name = "concord-sec"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+description = "ZTE ZX279133/ZX279132 BTTL SEC hardware AES-GCM binding for Concord (skeleton)"
+
+# 骨架阶段：只对接 AEAD 层，不引入 Concord 的任何 crate。
+# 后续在 Concord 侧通过 [patch.crates-io] 替换 shadowsocks-crypto 的 AEAD 构造点。
+[dependencies]
+aead = "0.5"
+aes-gcm = "0.10"
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[features]
+default = []
+# 打开后才会真正尝试 /dev/zx279133-sec；骨架默认关闭，保证任何平台都可 cargo check。
+hardware = []

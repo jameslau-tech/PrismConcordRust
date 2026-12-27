@@ -1,0 +1,47 @@
+name: sec-ci
+
+# 目的：在没有中兴设备的机器上，把 concord-sec 的「纯逻辑」与「aarch64 硬件路径」都编一遍。
+# - cargo test：host 目标，走 stub，验证 AEAD 门面与软件兜底
+# - cargo check --target aarch64-unknown-linux-musl --features hardware：
+#   真正编译 device.rs 的 ioctl/mmap 代码（check 只做类型检查，不需要链接 musl 工具链）
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'sec/**'
+      - '.github/workflows/sec-ci.yml'
+  pull_request:
+    paths:
+      - 'sec/**'
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: test (host) + check (aarch64-musl)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sec
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sec
+
+      - name: cargo test (host, no hardware feature)
+        run: cargo test --all-targets
+
+      - name: cargo check (aarch64-musl, hardware path)
+        run: cargo check --features hardware --target aarch64-unknown-linux-musl
+
+      - name: clippy (advisory)
+        continue-on-error: true
+        run: cargo clippy --all-targets -- -D warnings

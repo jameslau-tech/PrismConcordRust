@@ -1,0 +1,22 @@
+diff --git a/root/usr/libexec/prism/prism-run b/root/usr/libexec/prism/prism-run
+index ce1d2f9..3536d23 100644
+--- a/root/usr/libexec/prism/prism-run
++++ b/root/usr/libexec/prism/prism-run
+@@ -25,6 +25,17 @@ trap 'forward_stop' TERM INT
+ 
+ if [ "$CORE_TYPE" = "singbox" ]; then
+ 	"$CORE_BIN" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color &
++elif [ "$CORE_TYPE" = "concord" ]; then
++	# Concord 把 profile 复制到 <home>/config.yaml 并独占它（SIGHUP 重新读取），
++	# 因此给它独立 home，避免与 mihomo 的 cache.db/providers 互相踩踏。
++	# 面板目录必须在 home 内：external-ui 只接受 home 下的相对路径。
++	CONCORD_HOME="$RUNTIME_DIR/concord"
++	mkdir -p "$CONCORD_HOME"
++	# 面板可能落在 storage_dir（默认 /etc/prism/ui）或 runtime 下，优先前者。
++	CONCORD_UI="$(uci -q get prism.config.storage_dir 2>/dev/null || echo /etc/prism)/ui"
++	[ -d "$CONCORD_UI" ] || CONCORD_UI="$RUNTIME_DIR/ui"
++	[ -d "$CONCORD_UI" ] && ln -sfn "$CONCORD_UI" "$CONCORD_HOME/ui"
++	"$CORE_BIN" run -d "$CONCORD_HOME" -c "$RUNTIME_DIR/config.yaml" &
+ else
+ 	"$CORE_BIN" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml" &
+ fi

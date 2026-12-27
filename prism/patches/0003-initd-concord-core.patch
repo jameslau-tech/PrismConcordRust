@@ -1,0 +1,37 @@
+diff --git a/root/etc/init.d/prism b/root/etc/init.d/prism
+index 7cda413..4d1a4b9 100644
+--- a/root/etc/init.d/prism
++++ b/root/etc/init.d/prism
+@@ -134,6 +134,7 @@ prism_core_pids() {
+ 	local p comm seen=""
+ 	for p in \
+ 		$(pgrep -f "[-][d] ${RUNTIME_DIR} [-][f] ${RUNTIME_DIR}/[c]onfig[.]yaml" 2>/dev/null || true) \
++		$(pgrep -f "[r]un -d ${RUNTIME_DIR}/[c]oncord -c ${RUNTIME_DIR}/[c]onfig[.]yaml" 2>/dev/null || true) \
+ 		$(pgrep -f "[r]un -D ${RUNTIME_DIR} -c ${RUNTIME_DIR}/[c]onfig[.]json" 2>/dev/null || true); do
+ 		[ "$p" != "$$" ] && [ "$p" != "${PPID:-0}" ] || continue
+ 		case " $seen " in *" $p "*) continue ;; esac
+@@ -211,6 +212,7 @@ start_service() {
+ 	config_get core_type config core_type "mihomo"
+ 	case "$core_type" in
+ 		singbox|sing-box) core_type="singbox" ;;
++		concord) core_type="concord" ;;
+ 		*) core_type="mihomo" ;;
+ 	esac
+ 	config_get_bool npu_offload config npu_offload 1
+@@ -238,11 +240,14 @@ start_service() {
+ 		return 1
+ 	}
+ 
+-	compute_go_mem_params "$core_type"
++	# Concord 是 Rust 内核：GOMEMLIMIT/GOGC 无意义，内存护栏由 jemalloc 与内核自身看门狗负责。
++	[ "$core_type" = "concord" ] || compute_go_mem_params "$core_type"
+ 
+ 	procd_open_instance "core"
+ 	if [ -x "$PROG_RUN" ]; then
+-		if [ "$core_type" = "singbox" ]; then
++		if [ "$core_type" = "concord" ]; then
++			logger -t prism "starting concord core: $core_bin run -d $RUNTIME_DIR/concord -c $RUNTIME_DIR/config.yaml (rust, jemalloc, npu_offload=$npu_offload)"
++		elif [ "$core_type" = "singbox" ]; then
+ 			logger -t prism "starting sing-box core: $core_bin run -D $RUNTIME_DIR -c $RUNTIME_DIR/config.json --disable-color (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
+ 		else
+ 			logger -t prism "starting mihomo core: $core_bin -d $RUNTIME_DIR -f $RUNTIME_DIR/config.yaml (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"

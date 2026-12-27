@@ -1,0 +1,12 @@
+# 构建产物
+dist/*
+!dist/.gitkeep
+
+# Rust
+target/
+Cargo.lock.bak
+
+# 本地调研/临时
+*.log
+*.tmp
+.tmp/
