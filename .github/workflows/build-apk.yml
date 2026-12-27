@@ -97,6 +97,11 @@ jobs:
                   continue
               out.append(line)
               i += 1
+          hits = [k for k, l in enumerate(out) if 'json_add_string prism_version' in l]
+          if hits:
+              metrics_line = ('\t[ -f /tmp/prism-metrics.log ] && json_add_string metrics '
+                              '"$(tail -1 /tmp/prism-metrics.log)"\n')
+              out.insert(hits[0] + 1, metrics_line)
           open(p, "w", encoding="utf-8").write("".join(out))
           print("prism-ctl lines:", len(src), "->", len(out))
 
@@ -170,10 +175,11 @@ jobs:
 
           install -m 0755 "$MEM" out/tree/usr/libexec/prism/prism-mem
           install -m 0755 "$GITHUB_WORKSPACE/prism/scripts/prism-fakeip-sync" out/tree/usr/libexec/prism/prism-fakeip-sync
+          install -m 0755 "$GITHUB_WORKSPACE/prism/scripts/prism-metrics" out/tree/usr/libexec/prism/prism-metrics
           mkdir -p out/tree/etc/prism/core
           install -m 0755 /tmp/concord out/tree/etc/prism/core/concord
 
-          VER="2.0.0-r34"
+          VER="2.0.0-r35"
           printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
 
@@ -203,6 +209,9 @@ jobs:
           # "RPC call to luci.prism/... failed with error -32000: Object not found"。
           [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
           rm -f /tmp/luci-indexcache* 2>/dev/null
+          grep -q 'prism-metrics' /etc/crontabs/root 2>/dev/null || \
+            echo '* * * * * /usr/libexec/prism/prism-metrics' >> /etc/crontabs/root
+          [ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
           exit 0
           EOS
           sed -i 's/^          //' /tmp/post-install.sh
@@ -243,7 +252,7 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r34.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r35.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
@@ -254,6 +263,7 @@ jobs:
             - r31 起不再向 concord 写 mihomo 专属的 `tun.inet4-address` /
               `tun.inet6-address`，启动日志不再有 `unknown key` 与
               `TUN captures other traffic` 两条误导告警
+            - r35 起 /status 增加 `metrics` 字段，并由 cron 每分钟采样 RSS/CPU/带宽/连接数
             - r33 起 profile 里的 `dns.fake-ip-filter` / `fake-ip-filter-mode` 优先，
               不再被 uci 的 fakeip_filter 列表整段覆盖（支持 `rule-set:` mrs 引用）
             - 依赖：musl 动态产物，需要设备已有 `libstdc++.so.6` / `libgcc_s.so.1`

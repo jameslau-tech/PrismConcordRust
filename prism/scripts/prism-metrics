@@ -1,0 +1,41 @@
+#!/bin/sh
+# prism 长效指标采样：每次调用输出一行，追加到 /tmp/prism-metrics.log。
+# 设计原则：无常驻进程（由 cron 每分钟调用），单次开销只有几次 /proc 读取
+# 加一个本机 /connections 查询，不改变任何网络配置。
+LOG=/tmp/prism-metrics.log
+LAST=/tmp/prism-metrics.last
+
+PID="$(ps w | awk '/concord run/ && !/awk/ {print $1; exit}')"
+[ -n "$PID" ] || exit 0
+
+rss=$(awk '/^VmRSS:/{print int($2/1024)}' "/proc/$PID/status" 2>/dev/null)
+hwm=$(awk '/^VmHWM:/{print int($2/1024)}' "/proc/$PID/status" 2>/dev/null)
+ticks=$(awk '{print $14+$15}' "/proc/$PID/stat" 2>/dev/null)
+now=$(date +%s)
+avail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+set -- $(awk '/^ *prism0:/{print $2, $10}' /proc/net/dev)
+rx=${1:-0}
+tx=${2:-0}
+conn=$(curl -s --max-time 3 http://127.0.0.1:9090/connections 2>/dev/null | grep -o '"id":' | wc -l)
+
+cpu="--"
+down="--"
+up="--"
+if [ -f "$LAST" ]; then
+	set -- $(cat "$LAST")
+	pt=${1:-0}
+	pc=${2:-0}
+	prx=${3:-0}
+	ptx=${4:-0}
+	dt=$((now - pt))
+	if [ "$dt" -gt 0 ]; then
+		h=$(getconf CLK_TCK 2>/dev/null) || h=100
+		cpu=$(awk -v d="$((ticks - pc))" -v t="$dt" -v h="$h" 'BEGIN{printf "%.1f", d*100.0/(t*h)}')
+		down=$(awk -v d="$((rx - prx))" -v t="$dt" 'BEGIN{printf "%.2f", d*8/1000000/t}')
+		up=$(awk -v d="$((tx - ptx))" -v t="$dt" 'BEGIN{printf "%.2f", d*8/1000000/t}')
+	fi
+fi
+printf '%s %s %s %s\n' "$now" "$ticks" "$rx" "$tx" > "$LAST"
+printf '%s rss=%sMB hwm=%sMB cpu=%s%% down=%sMbps up=%sMbps conn=%s avail=%sMB\n' \
+	"$(date '+%Y-%m-%d %H:%M')" "$rss" "$hwm" "$cpu" "$down" "$up" "$conn" "$avail" >> "$LOG"
+tail -n 2880 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
