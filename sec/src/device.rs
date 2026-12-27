@@ -24,8 +24,11 @@ mod real {
     }
 
     unsafe fn ioctl_mut<T>(fd: i32, req: u64, arg: &mut T) -> io::Result<()> {
+        // musl/aarch64 上 libc::ioctl 的第二参数是 c_int（libc::Ioctl），不是 c_ulong。
+        // ioctl 号本身只有 32 位宽，`as c_int` 只截掉恒为 0 的高位，位模式不变
+        // （`_IOC_READ` 产生的 0x8000_0000 在 i32 里是负数，但内核按 unsigned 解析，语义一致）。
         // SAFETY: 调用方保证 `arg` 指向与 `req` 编码相匹配的可写结构体。
-        let rc = unsafe { libc::ioctl(fd, req as libc::c_ulong, arg as *mut T) };
+        let rc = unsafe { libc::ioctl(fd, req as libc::c_int, arg as *mut T) };
         if rc < 0 {
             Err(io::Error::last_os_error())
         } else {
