@@ -28,6 +28,14 @@ die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 [ -d "$SRC" ] || die "找不到源目录 $SRC"
 [ -f "$SRC/root/usr/libexec/prism/prism-ctl" ] || die "$SRC 不像 luci-app-prism 源码树"
 
+# 覆盖式安装只在设备**已装** luci-app-prism 时有意义；全新安装请用 apk。
+[ -x /usr/libexec/prism/prism-ctl ] || die "设备上没有 luci-app-prism（缺 /usr/libexec/prism/prism-ctl）。
+这台设备还没装过 prism，覆盖法无法补齐 menu.d/acl.d/rpcd/uci-defaults 等组件。
+请改用 apk 安装：apk add --allow-untrusted luci-app-prism-*.apk"
+
+# busybox 没有 install(1)，用 cp + chmod 代替
+put() { cp -f "$1" "$2" && chmod "$3" "$2"; }
+
 say "1/5 备份现有文件到 $BAK"
 mkdir -p "$BAK"
 for f in \
@@ -48,13 +56,13 @@ done
 cp -p /etc/config/prism "$BAK/etc-config-prism" 2>/dev/null || true
 
 say "2/5 覆盖文件"
-install -m 0755 "$SRC/root/etc/init.d/prism"                /etc/init.d/prism
-install -m 0755 "$SRC/root/usr/libexec/prism/prism-ctl"     /usr/libexec/prism/prism-ctl
-install -m 0755 "$SRC/root/usr/libexec/prism/prism-run"     /usr/libexec/prism/prism-run
-install -m 0644 "$SRC/htdocs/luci-static/resources/view/prism/service.js" \
-	/www/luci-static/resources/view/prism/service.js
-install -m 0644 "$SRC/htdocs/luci-static/resources/view/prism/diag.js" \
-	/www/luci-static/resources/view/prism/diag.js
+put "$SRC/root/etc/init.d/prism"            /etc/init.d/prism                0755
+put "$SRC/root/usr/libexec/prism/prism-ctl" /usr/libexec/prism/prism-ctl     0755
+put "$SRC/root/usr/libexec/prism/prism-run" /usr/libexec/prism/prism-run     0755
+put "$SRC/htdocs/luci-static/resources/view/prism/service.js" \
+	/www/luci-static/resources/view/prism/service.js                         0644
+put "$SRC/htdocs/luci-static/resources/view/prism/diag.js" \
+	/www/luci-static/resources/view/prism/diag.js                            0644
 echo "  5 个文件已更新"
 
 say "3/5 语法自检（不通过就自动回滚）"

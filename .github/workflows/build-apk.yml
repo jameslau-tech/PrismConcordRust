@@ -74,12 +74,18 @@ jobs:
           find /tmp/sdk/bin/packages -name '*.apk' -o -name '*.ipk' | head -20
           ls -l /tmp/sdk/bin/packages/*/*/luci-app-prism* 2>/dev/null || true
 
+      - name: 收集产物到 workspace（upload-artifact 对绝对路径 glob 支持不佳）
+        run: |
+          set -eu
+          mkdir -p out
+          find /tmp/sdk/bin/packages -name '*.apk' -exec cp -v {} out/ \;
+          find /tmp/sdk/bin/packages -name '*.ipk' -exec cp -v {} out/ \; || true
+          cp -v "$GITHUB_WORKSPACE/luci-app-prism-overlay.tar.gz" out/
+          ls -l out
+
       - uses: actions/upload-artifact@v4
         with:
           name: luci-app-prism-concord
-          path: |
-            /tmp/sdk/bin/packages/**/*.apk
-            /tmp/sdk/bin/packages/**/*.ipk
-            luci-app-prism-overlay.tar.gz
+          path: out/*
           if-no-files-found: error
           retention-days: 30
