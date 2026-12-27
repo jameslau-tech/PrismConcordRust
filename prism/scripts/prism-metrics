@@ -2,6 +2,7 @@
 # prism 长效指标采样：每次调用输出一行，追加到 /tmp/prism-metrics.log。
 # 设计原则：无常驻进程（由 cron 每分钟调用），单次开销只有几次 /proc 读取
 # 加一个本机 /connections 查询，不改变任何网络配置。
+# 进程重启后累计计数会归零，因此差分前先比对 PID，避免出现负值。
 LOG=/tmp/prism-metrics.log
 LAST=/tmp/prism-metrics.last
 
@@ -23,19 +24,20 @@ down="--"
 up="--"
 if [ -f "$LAST" ]; then
 	set -- $(cat "$LAST")
-	pt=${1:-0}
-	pc=${2:-0}
-	prx=${3:-0}
-	ptx=${4:-0}
+	ppid=${1:-0}
+	pt=${2:-0}
+	pc=${3:-0}
+	prx=${4:-0}
+	ptx=${5:-0}
 	dt=$((now - pt))
-	if [ "$dt" -gt 0 ]; then
+	if [ "$ppid" = "$PID" ] && [ "$dt" -gt 0 ] && [ "$ticks" -ge "$pc" ] && [ "$rx" -ge "$prx" ]; then
 		h=$(getconf CLK_TCK 2>/dev/null) || h=100
 		cpu=$(awk -v d="$((ticks - pc))" -v t="$dt" -v h="$h" 'BEGIN{printf "%.1f", d*100.0/(t*h)}')
 		down=$(awk -v d="$((rx - prx))" -v t="$dt" 'BEGIN{printf "%.2f", d*8/1000000/t}')
 		up=$(awk -v d="$((tx - ptx))" -v t="$dt" 'BEGIN{printf "%.2f", d*8/1000000/t}')
 	fi
 fi
-printf '%s %s %s %s\n' "$now" "$ticks" "$rx" "$tx" > "$LAST"
+printf '%s %s %s %s %s\n' "$PID" "$now" "$ticks" "$rx" "$tx" > "$LAST"
 printf '%s rss=%sMB hwm=%sMB cpu=%s%% down=%sMbps up=%sMbps conn=%s avail=%sMB\n' \
 	"$(date '+%Y-%m-%d %H:%M')" "$rss" "$hwm" "$cpu" "$down" "$up" "$conn" "$avail" >> "$LOG"
 tail -n 2880 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
