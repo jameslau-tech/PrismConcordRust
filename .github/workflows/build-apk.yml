@@ -137,8 +137,8 @@ jobs:
           printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
 
-          # 统一属主，避免 mkpkg 把 CI runner 的 uid 带进包
-          chown -R 0:0 out/tree
+          # 统一属主，避免 mkpkg 把 CI runner 的 uid 带进包（需 root）
+          sudo chown -R 0:0 out/tree
 
           echo "=== 树内关键路径 ==="
           ls -l out/tree/etc/prism/core/ out/tree/usr/libexec/prism/ | head -20
