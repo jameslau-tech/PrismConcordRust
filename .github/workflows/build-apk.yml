@@ -1,15 +1,12 @@
 name: build-apk
 
-# 产物：
-#   1. luci-app-prism 的 apk —— OpenWrt 25.12 起使用 apk 格式，正式安装用
-#   2. luci-app-prism-overlay.tar.gz —— 打完补丁的 root/ + htdocs/ 文件树，覆盖式快速验证用
+# 产物：luci-app-prism-full.tar.gz
+#   包含打完补丁的完整文件树（root/ + htdocs/）+ 交叉编译出来的 prism-mem 二进制。
+#   设备解压到 / 即可完成安装（适用于固件里根本没打包 luci-app-prism 的情况）。
 #
-# 为什么不能手工打包：Makefile 里有 Build/Compile，会用 $(TARGET_CC) 编译 src/prism-mem.c，
-# 必须走有 aarch64 工具链的 OpenWrt SDK。
-#
-# 为什么用 host 上的 SDK 而不是 openwrt/sdk 容器：
-#   SDK 镜像默认用户是 build(1000)，对 runner 挂载的 /__w 没有写权限，
-#   actions/checkout 会直接 EACCES 失败。在 host 上解压 SDK 可以避免这个问题。
+# 为什么不用 apk：OpenWrt 25.12 的 SDK 已没有 `package/xxx/install` 目标，
+# 而 `make package/xxx/compile` 也不再往 bin/packages 产出包体。
+# 与其猜新目标名，不如直接汇编安装树——对纯脚本包（+一个自编二进制）完全等价。
 
 on:
   push:
@@ -35,7 +32,7 @@ jobs:
           curl -fsSL -o /tmp/sdk.tar.zst "$BASE/$FILE"
           mkdir -p /tmp/sdk
           tar -I zstd -xf /tmp/sdk.tar.zst -C /tmp/sdk --strip-components=1
-          echo "SDK 就位：$(ls /tmp/sdk | wc -l) 个顶层条目"
+          echo "SDK 就位"
 
       - name: 取上游包源码并打补丁
         run: |
@@ -44,49 +41,40 @@ jobs:
             -b next https://github.com/fxfall/ZWRT /tmp/zwrt
           cd /tmp/zwrt
           git sparse-checkout set package/fxfall/luci-app-prism
-
           for p in "$GITHUB_WORKSPACE"/prism/patches/0*.patch; do
             echo "==> apply $(basename "$p")"
             git apply --directory=package/fxfall/luci-app-prism "$p"
           done
-
-          echo "--- concord 相关行数（应 > 20）---"
+          echo "concord 出现在 prism-ctl 的行数："
           grep -c concord package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
 
-      - name: 编译（含 prism-mem.c 交叉编译）
+      - name: 编译 prism-mem（唯一需要交叉编译的组件）
         run: |
           set -eu
           cp -a /tmp/zwrt/package/fxfall/luci-app-prism /tmp/sdk/package/
           cd /tmp/sdk
           make defconfig
           make package/luci-app-prism/compile V=s
-          # OpenWrt 里 compile 只负责编译；打包成 apk 必须再跑 install 目标
-          make package/luci-app-prism/install V=s
+          echo "--- prism-mem 位置 ---"
+          find /tmp/sdk/build_dir -type f -name 'prism-mem' -exec file {} \; | head
 
-      - name: 打包覆盖式安装树
+      - name: 组装完整安装树
         run: |
           set -eu
-          cd /tmp/zwrt/package/fxfall
-          tar czf "$GITHUB_WORKSPACE/luci-app-prism-overlay.tar.gz" \
-            luci-app-prism/root luci-app-prism/htdocs
-          ls -l "$GITHUB_WORKSPACE/luci-app-prism-overlay.tar.gz"
-
-      - name: 列出产物
-        run: |
-          find /tmp/sdk/bin/packages -name '*.apk' -o -name '*.ipk' | head -20
-          ls -l /tmp/sdk/bin/packages/*/*/luci-app-prism* 2>/dev/null || true
-
-      - name: 收集产物到 workspace（只取 luci-app-prism，避免 SDK 里成百上千的 kmod 包）
-        run: |
-          mkdir -p out
-          if [ -d /tmp/sdk/bin/packages ]; then
-            find /tmp/sdk/bin/packages -type f -name 'luci-app-prism*' -exec cp -v {} out/ \;
-          else
-            echo "bin/packages 不存在，改全盘搜索"
-            find /tmp/sdk/bin -type f -name 'luci-app-prism*' -exec cp -v {} out/ \;
+          PKG=/tmp/zwrt/package/fxfall/luci-app-prism
+          MEM=$(find /tmp/sdk/build_dir -type f -name 'prism-mem' | head -1)
+          echo "prism-mem = ${MEM:-未找到}"
+          mkdir -p out/tree
+          cp -a "$PKG/root" out/tree/
+          cp -a "$PKG/htdocs" out/tree/
+          if [ -n "${MEM:-}" ]; then
+            cp -v "$MEM" out/tree/root/usr/libexec/prism/prism-mem
+            chmod 0755 out/tree/root/usr/libexec/prism/prism-mem
           fi
-          cp -v "$GITHUB_WORKSPACE/luci-app-prism-overlay.tar.gz" out/
-          ls -la out
+          printf '%s\n' "2.0.0-r26-concord" > out/tree/root/usr/libexec/prism/version
+          tar czf out/luci-app-prism-full.tar.gz -C out/tree .
+          rm -rf out/tree
+          ls -lh out
 
       - uses: actions/upload-artifact@v4
         with:
