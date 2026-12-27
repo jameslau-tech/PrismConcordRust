@@ -93,20 +93,24 @@
  		for c in "$CFG_SINGBOX_CORE_PATH" "/etc/prism/core/sing-box" "/usr/bin/sing-box" "/usr/sbin/sing-box"; do
  			if [ -n "$c" ] && [ -x "$c" ]; then
  				printf '%s\n' "$c"
-@@ -4319,7 +4355,11 @@
+@@ -4319,7 +4355,15 @@
  		fi
  		write_runtime_yaml_to "$src_file" "$test_dir/config.yaml" 0
  		[ "$cleanup_stage" -eq 1 ] && rm -f "$stage_src" 2>/dev/null || true
 -		out="$(MIHOMO_NO_HW_SEC=1 "$core_bin" -t -d "$test_dir" -f "$test_dir/config.yaml" 2>&1)" || rc=$?
 +		if [ "${CFG_CORE_TYPE:-mihomo}" = "concord" ]; then
-+			out="$("$core_bin" -t -c "$test_dir/config.yaml" --home "$test_dir" 2>&1)" || rc=$?
++			# concord 没有 -t 子命令（`concord -v` 还会进宿主模式阻塞在 stdin 上），
++			# 它只在 run 时校验配置。这里不启动第二个实例（会与运行中的内核抢端口），
++			# 只把结论如实告诉用户，真正的校验交给启动流程和日志。
++			rc=0
++			out="concord has no -t subcommand; the profile is validated when the core starts (check logread -e prism)"
 +		else
 +			out="$(MIHOMO_NO_HW_SEC=1 "$core_bin" -t -d "$test_dir" -f "$test_dir/config.yaml" 2>&1)" || rc=$?
 +		fi
  		rm -rf "$test_dir"
  	fi
  
-@@ -4805,6 +4845,11 @@
+@@ -4805,6 +4849,11 @@
  			WANT_CORE_PATH="${CFG_SINGBOX_CORE_PATH:-/etc/prism/core/sing-box}"
  			WANT_GH_REPO="${CFG_SINGBOX_GH_REPO:-v62p7w24s9-pixel/sing-box-zte}"
  			;;
@@ -118,7 +122,7 @@
  		mihomo)
  			WANT_CORE_TYPE="mihomo"
  			WANT_CORE_PATH="${CFG_MIHOMO_CORE_PATH:-/etc/prism/core/mihomo}"
-@@ -4823,6 +4868,12 @@
+@@ -4823,6 +4872,12 @@
  	DETECTED_CORE_TYPE=""
  	[ -s "$bin" ] || return 1
  	chmod 0755 "$bin" 2>/dev/null || return 1
@@ -131,7 +135,7 @@
  	out="$(MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1 "$bin" -v 2>&1)" || out=""
  	if [ -z "$out" ] || printf '%s\n' "$out" | grep -Eiq '(unknown flag|unknown shorthand|flag provided but not defined)'; then
  		out="$(MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1 "$bin" version 2>&1)" || out=""
-@@ -4891,12 +4942,18 @@
+@@ -4891,12 +4946,18 @@
  		fi
  	fi
  	chmod 0755 "$stage_bin"
@@ -156,7 +160,7 @@
  		fi
  	fi
  	if [ "$expect_type" = "singbox" ] && printf '%s\n' "$ver_out" | grep -Eq '^(Mihomo|Clash)'; then
-@@ -5019,6 +5076,7 @@
+@@ -5019,6 +5080,7 @@
  	local urls="$1" want_type="${2:-${WANT_CORE_TYPE:-}}" pfx="" u=""
  	case "$want_type" in
  		singbox|sing-box) pfx='/(sing-box|singbox)[^/]*' ;;
@@ -164,7 +168,7 @@
  		mihomo) pfx='/(mihomo|clash)[^/]*' ;;
  	esac
  	if [ -n "$pfx" ]; then
-@@ -5689,7 +5747,7 @@
+@@ -5689,7 +5751,7 @@
  cmd_status() {
  	load_uci_cfg
  	local running=0 pid="" core_bin="" core_ver="" core_bytes=0 npu_raw="" mem_json="{}" ctrl_up=0 ui_ok=0 last_err=""
@@ -173,7 +177,7 @@
  	pid="$(prism_core_pid)"
  	[ -n "$pid" ] && running=1
  
-@@ -5701,7 +5759,15 @@
+@@ -5701,7 +5763,15 @@
  		sb_ver="$(probe_core_version "$sb_bin" || echo 'installed')"
  		sb_bytes="$(file_size_bytes "$sb_bin")"
  	fi
@@ -190,7 +194,7 @@
  		core_bin="$sb_bin"
  		core_ver="$sb_ver"
  		core_bytes="$sb_bytes"
-@@ -5772,6 +5838,9 @@
+@@ -5772,6 +5842,9 @@
  	json_add_string singbox_bin "${sb_bin:-}"
  	json_add_string singbox_version "$sb_ver"
  	json_add_int singbox_bytes "${sb_bytes:-0}"
