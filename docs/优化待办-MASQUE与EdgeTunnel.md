@@ -91,6 +91,16 @@ the external controller at 0.0.0.0:9090 has no secret
 ## 交付与运维备忘
 
 - 升级 apk 后必须补 `/etc/init.d/prism restart`：apk 在 upgrade 路径不执行 `post-install`。
+- **全新安装后 LuCI 报 `RPC call to luci.prism/... failed with error -32000: Object not found`**：
+  rpcd 只在启动/reload 时扫描 `/usr/libexec/rpcd`，装完不 reload 就没有 `luci.prism` 对象。
+  r30 起 `post-install` 会自己 `/etc/init.d/rpcd reload`；但 upgrade 路径不跑 post-install，
+  升级后仍需手动 reload 一次。
+- 首次安装时 `post-install` 里的 `restart` 会打印
+  `Command failed: ubus call service delete {"name":"prism"} (Not found)`：procd 里还没有实例，
+  属无害噪音，r30 起已静默并兜底 `start`。
+- `ui_installed: false`（面板没下载）时，可直接把 metacubexd 的 `compressed-dist.tgz`
+  解压到 `/etc/prism/ui`（根目录就是 `index.html` + `_nuxt/`），重启后 prism-run 会自动
+  复制到 concord home 并生成 `config.js`。
 - 面板（metacubexd）默认后端已由 0004 补丁改写为跟随访问地址，配置在
   `<concord home>/ui/config.js`，重装/重启都不会丢失。
 - 构建产物：`luci-app-prism-<ver>.apk`（含 concord 核心，架构 `aarch64_cortex-a53`，
