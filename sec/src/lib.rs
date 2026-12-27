@@ -24,10 +24,12 @@
 
 pub mod aead_impl;
 pub mod device;
+pub mod quinn_crypto;
 pub mod uapi;
 
 pub use aead_impl::{AeadCipher, SecAead, SoftAead};
 pub use device::{Arena, Device};
+pub use quinn_crypto::{nonce_for, SecQuicKey};
 
 use std::sync::{Arc, OnceLock};
 

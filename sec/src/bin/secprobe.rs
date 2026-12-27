@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use concord_sec::{global_arena, global_device, mem_total_kib, recommended_arena_size, uapi};
-use concord_sec::{AeadCipher, SoftAead};
+use concord_sec::{nonce_for, AeadCipher, SecQuicKey, SoftAead};
 
 fn main() {
     let mut failed = 0usize;
@@ -170,6 +170,86 @@ fn main() {
             (len * iter) as f64 * 8.0 / sw / 1e6,
             sw / hw
         );
+    }
+
+    // ---- 4. QUIC 载荷 AEAD：AES-128-GCM + pn 异或 nonce + 原地语义 ----
+    {
+        let qkey = [0x33u8; 16];
+        let mut ivb = [0u8; uapi::NONCE_LEN];
+        for (i, b) in ivb.iter_mut().enumerate() {
+            *b = (i * 7 + 3) as u8;
+        }
+        match SecQuicKey::new(&qkey, ivb) {
+            Ok(qk) => {
+                let soft = SoftAead::new(&qkey).expect("SoftAead");
+                println!("[i]    quic: is_hardware = {}", qk.is_hardware());
+
+                let mut bad = 0usize;
+                for &pn in &[0u64, 1, 7, 0x0102_0304, u64::MAX] {
+                    for &(hdr, payload) in &[(5usize, 1usize), (8, 64), (12, 1200), (12, 1400)] {
+                        let mut buf = vec![0xD5u8; hdr + payload];
+                        let header = buf[..hdr].to_vec();
+                        if qk.encrypt_in_place(pn, &mut buf, hdr).is_err() {
+                            bad += 1;
+                            continue;
+                        }
+                        let nonce = nonce_for(&ivb, pn);
+                        let want = soft
+                            .encrypt(&nonce, &vec![0xD5u8; payload], &header)
+                            .expect("soft enc");
+                        if &buf[hdr..] != &want[..] || &buf[..hdr] != &header[..] {
+                            bad += 1;
+                            continue;
+                        }
+                        if qk.decrypt_in_place(pn, &mut buf, hdr).is_err() {
+                            bad += 1;
+                            continue;
+                        }
+                        if buf.len() != hdr + payload || !buf[hdr..].iter().all(|&b| b == 0xD5) {
+                            bad += 1;
+                        }
+                    }
+                }
+                if bad == 0 {
+                    println!("[OK]   quic: 5 个 pn × 4 种尺寸，硬件 == 软件，头部保留、原地还原");
+                } else {
+                    println!("[FAIL] quic 对拍失败 {bad} 例");
+                    failed += 1;
+                }
+
+                // 吞吐：1200 B 包（QUIC 典型载荷）
+                let (hdr, payload, iter) = (12usize, 1200usize, 5000usize);
+                let t0 = Instant::now();
+                for i in 0..iter {
+                    let mut buf = vec![0x5Au8; hdr + payload];
+                    let _ = qk.encrypt_in_place(i as u64, &mut buf, hdr);
+                    std::hint::black_box(&buf);
+                }
+                let hwq = t0.elapsed().as_secs_f64();
+
+                let t0 = Instant::now();
+                for i in 0..iter {
+                    let nonce = nonce_for(&ivb, i as u64);
+                    let ct = soft
+                        .encrypt(&nonce, &vec![0x5Au8; payload], &[0u8; 12])
+                        .expect("soft enc");
+                    std::hint::black_box(&ct);
+                }
+                let swq = t0.elapsed().as_secs_f64();
+
+                println!(
+                    "[i]    quic 1200 B 包: hw {:>7.1} Mbps / soft {:>7.1} Mbps ({:.2}x), hw ~{:.0}k pkt/s",
+                    (payload * iter) as f64 * 8.0 / hwq / 1e6,
+                    (payload * iter) as f64 * 8.0 / swq / 1e6,
+                    swq / hwq,
+                    iter as f64 / hwq / 1e3
+                );
+            }
+            Err(e) => {
+                println!("[FAIL] SecQuicKey::new: {e}");
+                failed += 1;
+            }
+        }
     }
 
     if failed == 0 {
