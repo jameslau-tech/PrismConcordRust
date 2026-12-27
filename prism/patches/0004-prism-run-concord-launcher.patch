@@ -1,6 +1,6 @@
 --- a/root/usr/libexec/prism/prism-run
 +++ b/root/usr/libexec/prism/prism-run
-@@ -25,6 +25,22 @@
+@@ -25,6 +25,28 @@
  
  if [ "$CORE_TYPE" = "singbox" ]; then
  	"$CORE_BIN" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color &
@@ -19,6 +19,12 @@
 +		rm -rf "$CONCORD_HOME/ui"
 +		cp -a "$CONCORD_UI" "$CONCORD_HOME/ui"
 +	fi
++	# 生成的配置里 rule-providers 用 "./xxx.mrs" 相对路径，concord 以 home 为基准解析；
++	# 与 external-ui 一样，它不接受指向 home 外的符号链接，所以复制真实文件。
++	GEO_DIR="$(uci -q get prism.config.storage_dir 2>/dev/null || echo /etc/prism)/geodata"
++	for _f in geosite-cn.mrs geoip-cn.srs geosite-cn.srs GeoSite.dat geoip.dat geoip.metadb; do
++		[ -f "$GEO_DIR/$_f" ] && cp -f "$GEO_DIR/$_f" "$CONCORD_HOME/$_f"
++	done
 +	"$CORE_BIN" run -d "$CONCORD_HOME" -c "$RUNTIME_DIR/config.yaml" &
  else
  	"$CORE_BIN" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml" &
