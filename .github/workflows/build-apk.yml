@@ -133,7 +133,7 @@ jobs:
           mkdir -p out/tree/etc/prism/core
           install -m 0755 /tmp/concord out/tree/etc/prism/core/concord
 
-          VER="2.0.0-r29"
+          VER="2.0.0-r30"
           printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
 
@@ -152,8 +152,17 @@ jobs:
           APK_ARCH="${APK_ARCH:-aarch64_cortex-a53}"
           cat > /tmp/post-install.sh <<'EOS'
           #!/bin/sh
-          [ -x /etc/init.d/prism ] && /etc/init.d/prism enable
-          [ -x /etc/init.d/prism ] && /etc/init.d/prism restart
+          # 首次安装时 procd 里还没有 prism 实例，restart 的 stop 阶段会打印
+          # "Command failed: ubus call service delete ... (Not found)"。这只是噪音，
+          # 但会让人以为安装失败，所以静默并兜底 start。
+          [ -x /etc/init.d/prism ] && /etc/init.d/prism enable >/dev/null 2>&1
+          [ -x /etc/init.d/prism ] && /etc/init.d/prism restart >/dev/null 2>&1
+          [ -x /etc/init.d/prism ] && /etc/init.d/prism start >/dev/null 2>&1
+          # rpcd 只在启动/reload 时扫描 /usr/libexec/rpcd。不 reload 的话
+          # luci.prism 对象不存在，LuCI 里所有操作都会报
+          # "RPC call to luci.prism/... failed with error -32000: Object not found"。
+          [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+          rm -f /tmp/luci-indexcache* 2>/dev/null
           exit 0
           EOS
           sed -i 's/^          //' /tmp/post-install.sh
@@ -194,12 +203,14 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r29.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r30.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
 
             - 核心已内置：`/etc/prism/core/concord`（v0.1.1.3）
+            - r30 起 post-install 会自动 `rpcd reload`，装完即可在 LuCI 导入配置，
+              不会再出现 `luci.prism ... Object not found`
             - 依赖：musl 动态产物，需要设备已有 `libstdc++.so.6` / `libgcc_s.so.1`
             - 包用 SDK 私钥签名，设备不认这个 key，所以需要 `--allow-untrusted`
           files: out/*
