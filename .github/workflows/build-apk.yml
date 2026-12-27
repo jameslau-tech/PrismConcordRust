@@ -143,7 +143,7 @@ jobs:
           # 用 SDK 自带的 apk mkpkg + 私钥签名，产出可直接 apk add 的包
           APKBIN=/tmp/sdk/staging_dir/host/bin/apk
           KEY=/tmp/sdk/private-key.pem
-          VER="2.0.0-r26-concord1"
+          VER="2.0.0-r27"
           cat > /tmp/post-install.sh <<'EOS'
           #!/bin/sh
           [ -x /etc/init.d/prism ] && /etc/init.d/prism enable
@@ -187,7 +187,7 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r26-concord1.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r27.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
