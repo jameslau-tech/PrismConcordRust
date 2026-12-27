@@ -1,0 +1,44 @@
+#!/bin/sh
+# 让 profile 里显式声明的 dns.fake-ip-filter / fake-ip-filter-mode 生效。
+# prism-ctl 生成 DNS 段时会用 uci 的 fakeip_filter 列表整段重建，用户在 yml 里
+# 写的排除项（含 rule-set 形式的 mrs 引用）会被全部丢掉，这里在启动前覆盖回来。
+# 用法：prism-fakeip-sync <生成的 config.yaml 路径>
+[ -n "$1" ] || exit 0
+GEN="$1"
+AP="$(uci -q get prism.config.active_profile 2>/dev/null)"
+[ -n "$AP" ] && [ -f "$AP" ] && [ -f "$GEN" ] || exit 0
+
+FILTER="$(awk '
+	/^  fake-ip-filter:/ { f = 1; next }
+	f && /^  [A-Za-z]/ { f = 0 }
+	f && /^[[:space:]]*-/ {
+		sub(/^[[:space:]]*-[[:space:]]*/, "")
+		sub(/[[:space:]]*#.*$/, "")
+		gsub(/^"|"$/, "")
+		sub(/[[:space:]]+$/, "")
+		if (length($0)) print
+	}
+' "$AP")"
+
+MODE="$(awk '/^  fake-ip-filter-mode:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }' "$AP")"
+
+if [ -n "$FILTER" ]; then
+	awk -v items="$FILTER" '
+		BEGIN { n = split(items, a, "\n") }
+		/^  fake-ip-filter:[[:space:]]*$/ {
+			print "  fake-ip-filter:"
+			for (i = 1; i <= n; i++) if (a[i] != "") printf "    - \"%s\"\n", a[i]
+			skip = 1; next
+		}
+		skip && /^    - / { next }
+		skip { skip = 0 }
+		{ print }
+	' "$GEN" > "$GEN.fip" && mv "$GEN.fip" "$GEN"
+fi
+
+if [ -n "$MODE" ] && ! grep -q '^  fake-ip-filter-mode:' "$GEN"; then
+	awk -v m="$MODE" '
+		/^  fake-ip-range6:/ { print; printf "  fake-ip-filter-mode: %s\n", m; next }
+		{ print }
+	' "$GEN" > "$GEN.modefip" && mv "$GEN.modefip" "$GEN"
+fi

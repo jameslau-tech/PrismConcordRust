@@ -108,24 +108,7 @@ jobs:
           lines2 = open(p2, encoding="utf-8").read().splitlines(True)
           idx = [i for i, l in enumerate(lines2) if 'CORE_BIN" run -d "$CONCORD_HOME"' in l]
           assert idx, "concord 启动行未找到"
-          tool = r'''    # profile 里显式声明的 dns.fake-ip-filter / fake-ip-filter-mode 优先：
-    # prism-ctl 生成 DNS 段时会用 uci 的 fakeip_filter 列表整段重建，把用户在 yml
-    # 里写的排除项（含 rule-set 形式的 mrs 引用）全部丢掉。这里在启动前覆盖回来。
-    AP="$(uci -q get prism.config.active_profile 2>/dev/null)"
-    GEN="$RUNTIME_DIR/config.yaml"
-    if [ -n "$AP" ] && [ -f "$AP" ] && [ -f "$GEN" ]; then
-        FILTER="$(awk '/^  fake-ip-filter:/{f=1;next} f&&/^  [A-Za-z]/{f=0} f&&/^[[:space:]]*-/{sub(/^[[:space:]]*-[[:space:]]*/,"");sub(/[[:space:]]*#.*$/,"");gsub(/^"|"$/,"");gsub(/[[:space:]]+$/,"");if(length($0))print}' "$AP")"
-        MODE="$(awk '/^  fake-ip-filter-mode:/{sub(/^[^:]*:[[:space:]]*/,"");print;exit}' "$AP")"
-        if [ -n "$FILTER" ]; then
-            awk -v items="$FILTER" 'BEGIN{n=split(items,a,"\n")} /^  fake-ip-filter:[[:space:]]*$/{print "  fake-ip-filter:"; for(i=1;i<=n;i++) if(a[i]!="") printf "    - \"%s\"\n", a[i]; skip=1; next} skip&&/^    - /{next} skip{skip=0} {print}' "$GEN" > "$GEN.fip"
-            mv "$GEN.fip" "$GEN"
-        fi
-        if [ -n "$MODE" ] && ! grep -q '^  fake-ip-filter-mode:' "$GEN"; then
-            awk -v m="$MODE" '/^  fake-ip-range6:/{print; printf "  fake-ip-filter-mode: %s\n", m; next} {print}' "$GEN" > "$GEN.modefip"
-            mv "$GEN.modefip" "$GEN"
-        fi
-    fi
-'''
+          tool = '    [ -x /usr/libexec/prism/prism-fakeip-sync ] && /usr/libexec/prism/prism-fakeip-sync "$RUNTIME_DIR/config.yaml"\n'
           lines2.insert(idx[0], tool)
           open(p2, "w", encoding="utf-8").write("".join(lines2))
           print("prism-run injected at line", idx[0])
@@ -186,6 +169,7 @@ jobs:
           fi
 
           install -m 0755 "$MEM" out/tree/usr/libexec/prism/prism-mem
+          install -m 0755 "$GITHUB_WORKSPACE/prism/scripts/prism-fakeip-sync" out/tree/usr/libexec/prism/prism-fakeip-sync
           mkdir -p out/tree/etc/prism/core
           install -m 0755 /tmp/concord out/tree/etc/prism/core/concord
 
