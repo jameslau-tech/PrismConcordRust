@@ -1,8 +1,16 @@
-diff --git a/htdocs/luci-static/resources/view/prism/diag.js b/htdocs/luci-static/resources/view/prism/diag.js
-index 411cb56..5be71bc 100644
+From: PrismConcordRust <dev@local>
+Subject: [PATCH] luci-app-prism: 诊断页支持 concord 内核
+
+目标内核下拉加 concord 选项、组件表加 concord 引擎行、
+上传后自动把维护目标切到 concord、补上 concord 的仓库与名称映射。
+（同时修正三元表达式缺失的冒号，该错误会导致 diag.js 整页白屏。）
+---
+ package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js | 31 行
+ 1 file changed
+
 --- a/htdocs/luci-static/resources/view/prism/diag.js
 +++ b/htdocs/luci-static/resources/view/prism/diag.js
-@@ -35,13 +35,15 @@ return view.extend({
+@@ -35,13 +35,15 @@
  		var maintTargetCore = getActiveCoreType(latestSt);
  
  		var getRepoForCoreType = function(ct) {
@@ -19,7 +27,7 @@ index 411cb56..5be71bc 100644
  		};
  
  		var coreFileInput = E('input', {
-@@ -104,7 +106,7 @@ return view.extend({
+@@ -104,7 +106,7 @@
  						var ok = (ds.state === 'done' && ds.ok !== false);
  						var activeCt = getActiveCoreType(stNow);
  						var verStr = ds.version || ds.remote_version ||
@@ -28,7 +36,7 @@ index 411cb56..5be71bc 100644
  							(stNow && stNow.core_version) || 'latest';
  						api.showResultModal(
  							ok ? (targetLabel + _(' 核心更新完成')) : (targetLabel + _(' 核心下载失败')),
-@@ -147,7 +149,7 @@ return view.extend({
+@@ -147,7 +149,7 @@
  					var detectedType = (inst && inst.core_type) || getActiveCoreType(stNow);
  					var detectedLabel = coreTypeDisplay(detectedType);
  					var activeCt = getActiveCoreType(stNow);
@@ -37,16 +45,16 @@ index 411cb56..5be71bc 100644
  						maintTargetCore = detectedType;
  					api.showResultModal(
  						ok ? _('本地核心安装成功') : _('本地核心安装失败'),
-@@ -159,7 +161,7 @@ return view.extend({
+@@ -159,7 +161,7 @@
  							   (inst.restarted
  									? _('（运行中服务已平滑热重启）')
  									: (detectedType !== activeCt ? _('（已预装至备用内核槽位，可在“服务与概览”中一键热切换）') : '')))
 -							: ((inst && inst.error) || _('请确认上传了有效的 Mihomo 或 sing-box Linux arm64 (aarch64) 二进制或 .gz / .tar.gz 压缩包。'))
-+							_('请确认上传了有效的 Mihomo / sing-box / Concord Linux arm64 (aarch64) 二进制或 .gz / .tar.gz 压缩包。')
++							: _('请确认上传了有效的 Mihomo / sing-box / Concord Linux arm64 (aarch64) 二进制或 .gz / .tar.gz 压缩包。')
  					);
  				});
  			}).catch(function(err) {
-@@ -176,6 +178,9 @@ return view.extend({
+@@ -176,6 +178,9 @@
  			var sbBin = st.singbox_bin || uci.get('prism', 'config', 'singbox_core_path') || '/etc/prism/core/sing-box';
  			var sbVer = st.singbox_version || ((activeCt === 'singbox') ? st.core_version : '') || '';
  			var sbBytes = Number(st.singbox_bytes != null ? st.singbox_bytes : ((activeCt === 'singbox') ? st.core_bytes : 0)) || 0;
@@ -56,7 +64,7 @@ index 411cb56..5be71bc 100644
  
  			var targetSelect = E('select', {
  				'class': 'cbi-input-select',
-@@ -191,7 +196,11 @@ return view.extend({
+@@ -191,7 +196,11 @@
  				E('option', {
  					'value': 'singbox',
  					'selected': (maintTargetCore === 'singbox') ? 'selected' : null
@@ -69,10 +77,12 @@ index 411cb56..5be71bc 100644
  			]);
  
  			return E('div', { 'class': 'cbi-section' }, [
-@@ -222,6 +231,18 @@ return view.extend({
+@@ -220,6 +229,18 @@
+ 								? api.badge('success', sbVer)
+ 								: api.badge('warning', _('尚未安装 sing-box')),
  							E('span', {}, sbBin + (sbBytes > 0 ? (_('（') + api.formatBytes(sbBytes) + _('）')) : ''))
- 						])
- 					]),
++						])
++					]),
 +					E('tr', { 'class': 'tr' }, [
 +						E('td', { 'class': 'td left' }, E('strong', {}, _('Concord 引擎二进制'))),
 +						E('td', { 'class': 'td left' }, [
@@ -83,8 +93,6 @@ index 411cb56..5be71bc 100644
 +								? api.badge('success', cdVer)
 +								: api.badge('warning', _('尚未安装 Concord')),
 +							E('span', {}, cdBin + (cdBytes > 0 ? (_('（') + api.formatBytes(cdBytes) + _('）')) : ''))
-+						])
-+					]),
+ 						])
+ 					]),
  					E('tr', { 'class': 'tr' }, [
- 						E('td', { 'class': 'td left' }, E('strong', {}, _('外部控制面板 UI'))),
- 						E('td', { 'class': 'td left' }, [
