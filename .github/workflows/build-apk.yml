@@ -23,13 +23,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/cache@v4
+        id: sdk-cache
+        with:
+          path: /tmp/sdk.tar.zst
+          key: sdk-armsr-armv8-261227
+
       - name: 下载并解压 OpenWrt SDK
         run: |
           set -eu
           BASE=https://downloads.openwrt.org/snapshots/targets/armsr/armv8
-          FILE=$(curl -fsSL "$BASE/" | grep -oE 'openwrt-sdk-[^"]+Linux-x86_64\.tar\.zst' | head -1)
-          echo "SDK: $FILE"
-          curl -fsSL -o /tmp/sdk.tar.zst "$BASE/$FILE"
+          if [ ! -s /tmp/sdk.tar.zst ]; then
+            FILE=$(curl -fsSL "$BASE/" | grep -oE 'openwrt-sdk-[^"]+Linux-x86_64\.tar\.zst' | head -1)
+            echo "SDK: $FILE"
+            curl -fsSL -o /tmp/sdk.tar.zst "$BASE/$FILE"
+          else
+            echo "SDK 命中缓存"
+          fi
           mkdir -p /tmp/sdk
           tar -I zstd -xf /tmp/sdk.tar.zst -C /tmp/sdk --strip-components=1
           echo "SDK 就位"
@@ -53,7 +63,11 @@ jobs:
           set -eu
           cp -a /tmp/zwrt/package/fxfall/luci-app-prism /tmp/sdk/package/
           cd /tmp/sdk
+          # 必须在 .config 里显式选中，否则 compile 目标会静默跳过这个包
+          echo "CONFIG_PACKAGE_luci-app-prism=y" >> .config
           make defconfig
+          echo "=== .config 里的包选择 ==="
+          grep -i 'luci-app-prism' .config || echo "WARNING: .config 里没有该包"
           make package/luci-app-prism/compile V=s
           echo "=== build_dir 下的包目录 ==="
           find /tmp/sdk/build_dir -maxdepth 3 -type d -name 'luci-app-prism*' | head
