@@ -81,11 +81,24 @@ jobs:
           python3 - <<'PY'
           p = "/tmp/zwrt/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl"
           src = open(p, encoding="utf-8").read().splitlines(True)
-          keep = [l for l in src
-                  if "inet4-address: [ ${eff_tun4} ]" not in l
-                  and "inet6-address: [ %s ]" not in l]
-          open(p, "w", encoding="utf-8").write("".join(keep))
-          print("prism-ctl lines:", len(src), "->", len(keep))
+          out, i = [], 0
+          while i < len(src):
+              line = src[i]
+              if "inet4-address: [ ${eff_tun4} ]" in line:
+                  i += 1
+                  continue
+              if "inet6-address: [ %s ]" in line:
+                  # 连同包住它的 if/fi 一起删，避免留下空 if 块（ash 会报语法错误）
+                  if out and out[-1].strip().startswith('if [ "$CFG_IPV6" = "1" ]; then'):
+                      out.pop()
+                  if i + 1 < len(src) and src[i + 1].strip() == "fi":
+                      i += 1
+                  i += 1
+                  continue
+              out.append(line)
+              i += 1
+          open(p, "w", encoding="utf-8").write("".join(out))
+          print("prism-ctl lines:", len(src), "->", len(out))
           PY
 
       - name: 编译 prism-mem（唯一需要交叉编译的组件）
@@ -146,7 +159,7 @@ jobs:
           mkdir -p out/tree/etc/prism/core
           install -m 0755 /tmp/concord out/tree/etc/prism/core/concord
 
-          VER="2.0.0-r31"
+          VER="2.0.0-r32"
           printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
 
@@ -216,7 +229,7 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r31.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r32.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
