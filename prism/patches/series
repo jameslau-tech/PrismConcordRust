@@ -4,3 +4,4 @@
 0004-prism-run-concord-launcher.patch
 0005-luci-service-js-concord-option.patch
 0006-luci-diag-js-concord.patch
+0007-dns-default-cn.patch
