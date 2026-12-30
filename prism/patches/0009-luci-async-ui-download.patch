@@ -1,0 +1,224 @@
+From: PrismConcordRust <dev@local>
+Subject: [PATCH] luci-app-prism: 面板更新改为异步任务
+
+设备端下载 GitHub release 资源可能要 1-2 分钟，而「更新控制面板 UI」
+是同步 rpcd 调用，前端会先超时报 XHR request timed out。
+改为后台 worker + 状态查询，前端轮询，不再受同步超时限制。
+---
+diff --git a/root/usr/libexec/prism/prism-ctl b/root/usr/libexec/prism/prism-ctl
+--- a/root/usr/libexec/prism/prism-ctl
++++ b/root/usr/libexec/prism/prism-ctl
+@@ -5689,7 +5689,7 @@
+ 	dl_url="$(resolve_ui_url "$ui_type" "$use_proxy")"
+ 	tmp_arc="$RUNTIME_DIR/ui.${ext}.$$"
+ 	rm -f "$tmp_arc"
+-	if ! fetch_url "$dl_url" "$tmp_arc" "prism-ui/1.0" 2>/dev/null; then
++	if ! fetch_ui_archive "$dl_url" "$tmp_arc" "prism-ui/1.0" 3 2>/dev/null; then
+ 		rm -f "$tmp_arc"
+ 		json_error "failed to download ${ui_label} UI archive (try configuring GitHub proxy)"
+ 		return 1
+@@ -5711,6 +5711,134 @@
+ 	json_dump
+ 	echo ""
+ 	return 0
++}
++
++UI_DL_STATUS_FILE="$RUNTIME_DIR/ui_dl.status"
++UI_DL_PID_FILE="$RUNTIME_DIR/ui_dl.pid"
++
++fetch_ui_archive() {
++	local url="$1" out="$2" ua="${3:-prism-ui/1.0}" tries="${4:-3}" i=1 rc=1
++	# 设备直连 GitHub 的下行常被限速到十几 KB/s（实测 ~11 KB/s，面板包 2.6 MB），
++	# 所以默认给足 300s，并在断流后用 -C - 续传重试，避免每次都从头再来。
++	while [ "$i" -le "$tries" ]; do
++		if command -v curl >/dev/null 2>&1; then
++			curl --noproxy '*' --globoff --location --max-redirs 10 --fail --silent --show-error \
++				--connect-timeout 20 --max-time "${PRISM_UI_DL_MAX_TIME:-300}" \
++				--retry 2 --retry-delay 3 -C - \
++				-A "$ua" -o "$out" -- "$url" && return 0
++			rc=$?
++			[ "$rc" = "33" ] && rm -f "$out"
++		else
++			fetch_url "$url" "$out" "$ua" "${PRISM_UI_DL_MAX_TIME:-300}" && return 0
++			rc=$?
++		fi
++		i=$((i + 1))
++		[ "$i" -le "$tries" ] && sleep 3
++	done
++	return 1
++}
++
++write_ui_dl_status() {
++	local st_state="$1" st_stage="$2" st_ok="$3" st_err="${4:-}" st_type="${5:-}"
++	local tmp_st="${UI_DL_STATUS_FILE}.tmp.$$"
++
++	mkdir -p "$RUNTIME_DIR"
++	(
++		json_init
++		json_add_boolean ok "$st_ok"
++		json_add_string state "$st_state"
++		json_add_string stage "$st_stage"
++		[ -n "$st_err" ] && json_add_string error "$st_err"
++		[ -n "$st_type" ] && json_add_string ui_type "$st_type"
++		json_dump
++		echo ""
++	) > "$tmp_st"
++	mv -f "$tmp_st" "$UI_DL_STATUS_FILE"
++}
++
++cmd_download_ui_start() {
++	local req_ui_type="${1:-}" req_proxy="${2:-}" ui_type="" old_pid=""
++	load_uci_cfg
++	mkdir -p "$RUNTIME_DIR" "$CFG_STORAGE/ui"
++
++	ui_type="${req_ui_type:-$CFG_UI_TYPE}"
++	case "$ui_type" in
++		zashboard) ;;
++		*) ui_type="metacubexd" ;;
++	esac
++
++	# 已经有一个下载任务在跑就直接返回，不重复起进程
++	if [ -f "$UI_DL_PID_FILE" ]; then
++		old_pid="$(cat "$UI_DL_PID_FILE" 2>/dev/null || true)"
++		if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
++			json_init
++			json_add_boolean ok 1
++			json_add_boolean started 0
++			json_add_string state "running"
++			json_add_string ui_type "$ui_type"
++			json_dump
++			echo ""
++			return 0
++		fi
++		rm -f "$UI_DL_PID_FILE"
++	fi
++
++	write_ui_dl_status "running" "downloading" 1 "" "$ui_type"
++	(
++		exec </dev/null >/dev/null 2>&1
++		exec "$0" download-ui-worker "$ui_type" "$req_proxy"
++	) &
++	printf '%s\n' "$!" > "$UI_DL_PID_FILE"
++
++	json_init
++	json_add_boolean ok 1
++	json_add_boolean started 1
++	json_add_string state "running"
++	json_add_string ui_type "$ui_type"
++	json_dump
++	echo ""
++	return 0
++}
++
++cmd_download_ui_worker() {
++	local ui_type="${1:-metacubexd}" proxy="${2:-}" out_file="" err=""
++	load_uci_cfg
++	mkdir -p "$RUNTIME_DIR"
++	out_file="$RUNTIME_DIR/ui_dl.out.$$"
++	trap 'rm -f "$UI_DL_PID_FILE" "$out_file"' EXIT INT TERM
++	# 用退出码判断成败：json_dump 是带空格/换行的美化输出，不能直接 grep "ok":true
++	if cmd_download_ui "$ui_type" "$proxy" >"$out_file" 2>/dev/null; then
++		[ -x /usr/libexec/prism/prism-ui-config ] && /usr/libexec/prism/prism-ui-config >/dev/null 2>&1
++		write_ui_dl_status "done" "installed" 1 "" "$ui_type"
++		log_msg "control panel UI updated (async, ${ui_type})"
++	else
++		err="$(jsonfilter -i "$out_file" -e '@.error' 2>/dev/null || true)"
++		write_ui_dl_status "error" "failed" 0 "${err:-control panel UI update failed}" "$ui_type"
++		log_msg "error: control panel UI update failed: ${err:-unknown}"
++	fi
++}
++
++cmd_download_ui_status() {
++	mkdir -p "$RUNTIME_DIR"
++	if [ ! -f "$UI_DL_STATUS_FILE" ]; then
++		json_init
++		json_add_boolean ok 1
++		json_add_string state "idle"
++		json_dump
++		echo ""
++		return 0
++	fi
++
++	local st_state="" st_pid=""
++	st_state="$(jsonfilter -i "$UI_DL_STATUS_FILE" -e '@.state' 2>/dev/null || true)"
++	if [ "$st_state" = "running" ]; then
++		st_pid="$(cat "$UI_DL_PID_FILE" 2>/dev/null || true)"
++		if [ -z "$st_pid" ] || ! kill -0 "$st_pid" 2>/dev/null; then
++			rm -f "$UI_DL_PID_FILE"
++			write_ui_dl_status "error" "failed" 0 "UI download worker exited unexpectedly"
++		fi
++	fi
++	cat "$UI_DL_STATUS_FILE"
+ }
+ 
+ cmd_diag() {
+@@ -5956,6 +6084,9 @@
+ 	download-core-status) cmd_download_core_status ;;
+ 	install-core) cmd_install_core "${2:-}" "${3:-}" "${4:-0}" "${5:-auto}" ;;
+ 	download-ui) cmd_download_ui "${2:-}" "${3:-}" ;;
++	download-ui-start) cmd_download_ui_start "${2:-}" "${3:-}" ;;
++	download-ui-worker) cmd_download_ui_worker "${2:-}" "${3:-}" ;;
++	download-ui-status) cmd_download_ui_status ;;
+ 	diag) cmd_diag ;;
+ 	status) cmd_status ;;
+ 	*)
+diff --git a/root/usr/libexec/rpcd/luci.prism b/root/usr/libexec/rpcd/luci.prism
+--- a/root/usr/libexec/rpcd/luci.prism
++++ b/root/usr/libexec/rpcd/luci.prism
+@@ -173,6 +173,16 @@
+ 						esac
+ 						"$CTL" download-ui "$act_arg" "$act_proxy"
+ 						;;
++					download_ui_start)
++						case "$act_arg" in
++							metacubexd|zashboard) ;;
++							*) act_arg="" ;;
++						esac
++						"$CTL" download-ui-start "$act_arg" "$act_proxy"
++						;;
++					download_ui_status)
++						"$CTL" download-ui-status
++						;;
+ 					clear_logs)
+ 						"$CTL" clear-logs
+ 						;;
+diff --git a/htdocs/luci-static/resources/view/prism/diag.js b/htdocs/luci-static/resources/view/prism/diag.js
+--- a/htdocs/luci-static/resources/view/prism/diag.js
++++ b/htdocs/luci-static/resources/view/prism/diag.js
+@@ -354,12 +354,34 @@
+ 								'class': 'btn cbi-button cbi-button-neutral',
+ 								'click': function(ev) {
+ 									ev.preventDefault();
+-									api.showBusyModal(_('正在更新控制面板 UI'), _('正在下载并部署静态管理面板资源…'));
++									api.showBusyModal(_('正在更新控制面板 UI'), _('下载在路由器后台执行，页面会自动查询进度…'));
+ 									api.savePendingFormToUci(m).then(function() {
+ 										var uiType = uci.get('prism', 'config', 'ui_type') || 'metacubexd';
+ 										var proxy = uci.get('prism', 'config', 'github_proxy') || '';
+-										return api.action('download_ui', uiType, proxy);
++										return api.action('download_ui_start', uiType, proxy).then(function(startRes) {
++											if (startRes && startRes.ok === false)
++												throw new Error((startRes && startRes.error) || _('无法启动面板更新任务。'));
++											var deadline = Date.now() + 480000;
++											var poll = function() {
++												return api.action('download_ui_status', '', '').then(function(st) {
++													st = st || {};
++													if (st.state === 'done' || st.state === 'error' || st.ok === false)
++														return st;
++													if (Date.now() > deadline)
++														return { state: 'pending', ok: true };
++													return new Promise(function(resolve) {
++														window.setTimeout(resolve, 2000);
++													}).then(poll);
++												});
++											};
++											return poll();
++										});
+ 									}).then(function(r) {
++										if (r && r.state === 'pending') {
++											api.showResultModal(_('面板更新仍在后台进行'), true,
++												_('当前到 GitHub 的链路很慢，下载会在路由器后台继续；完成后刷新本页即可看到新面板。'));
++											return;
++										}
+ 										return refreshMaintStatus().then(function() {
+ 											var ok = !!(r && r.ok !== false);
+ 											api.showResultModal(
