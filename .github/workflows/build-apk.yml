@@ -154,6 +154,26 @@ jobs:
           echo "$CONCORD_SHA  /tmp/concord" | sha256sum -c -
           ls -l /tmp/concord
 
+      - name: 下载控制面板 UI（MetaCubeXD 静态资源）
+        run: |
+          set -eu
+          # 设备端「更新控制面板 UI」是同步下载 GitHub 上的 compressed-dist.tgz，
+          # 慢链路/被墙时前端 XHR 直接超时。构建机访问 GitHub 很快，所以在 CI 里预置。
+          URL=https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz
+          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/metacubexd.tgz "$URL"
+          rm -rf /tmp/ui && mkdir -p /tmp/ui
+          tar -xzf /tmp/metacubexd.tgz -C /tmp/ui
+          if [ -f /tmp/ui/index.html ]; then
+            SRC=/tmp/ui
+          elif [ -f /tmp/ui/dist/index.html ]; then
+            SRC=/tmp/ui/dist
+          else
+            SRC=$(dirname "$(find /tmp/ui -name index.html | head -1)")
+          fi
+          test -f "$SRC/index.html" || { echo "ERROR: MetaCubeXD 解压后找不到 index.html"; exit 1; }
+          echo "UI_SRC=$SRC" >> "$GITHUB_ENV"
+          du -sh "$SRC"
+
       - name: 组装安装树并打包（tar.gz + 真 apk）
         run: |
           set -eu
@@ -176,10 +196,21 @@ jobs:
           install -m 0755 "$MEM" out/tree/usr/libexec/prism/prism-mem
           install -m 0755 "$GITHUB_WORKSPACE/prism/scripts/prism-fakeip-sync" out/tree/usr/libexec/prism/prism-fakeip-sync
           install -m 0755 "$GITHUB_WORKSPACE/prism/scripts/prism-metrics" out/tree/usr/libexec/prism/prism-metrics
+          install -m 0755 "$GITHUB_WORKSPACE/prism/scripts/prism-ui-config" out/tree/usr/libexec/prism/prism-ui-config
           mkdir -p out/tree/etc/prism/core
           install -m 0755 /tmp/concord out/tree/etc/prism/core/concord
 
-          VER="2.0.0-r36"
+          # 控制面板随包安装：prism 启动时会把 /etc/prism/ui 软链到 /var/run/prism/ui，
+          # concord 分支还会复制到自己 home 并写 config.js，所以装上即有面板可用。
+          mkdir -p out/tree/etc/prism/ui
+          cp -a "$UI_SRC"/. out/tree/etc/prism/ui/
+          # 与 prism 的 slim 策略一致：去掉字体，面板只保留静态资源
+          find out/tree/etc/prism/ui -type d -name fonts -prune -exec rm -rf {} + 2>/dev/null || true
+          find out/tree/etc/prism/ui -type f \( -name '*.woff' -o -name '*.woff2' -o -name '*.ttf' -o -name '*.otf' \) -delete 2>/dev/null || true
+          test -f out/tree/etc/prism/ui/index.html || { echo "ERROR: 面板未进入安装树"; exit 1; }
+          du -sh out/tree/etc/prism/ui
+
+          VER="2.0.0-r37"
           printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
 
@@ -208,6 +239,8 @@ jobs:
           # luci.prism 对象不存在，LuCI 里所有操作都会报
           # "RPC call to luci.prism/... failed with error -32000: Object not found"。
           [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+          # 内置面板的默认后端是 127.0.0.1:9090，这里改成跟随访问地址 + 实际 ctrl_port
+          [ -x /usr/libexec/prism/prism-ui-config ] && /usr/libexec/prism/prism-ui-config >/dev/null 2>&1
           rm -f /tmp/luci-indexcache* 2>/dev/null
           grep -q 'prism-metrics' /etc/crontabs/root 2>/dev/null || \
             echo '* * * * * /usr/libexec/prism/prism-metrics' >> /etc/crontabs/root
@@ -252,12 +285,15 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r36.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r37.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
 
             - 核心已内置：`/etc/prism/core/concord`（v0.1.1.3）
+            - r37 起内置 MetaCubeXD 控制面板到 `/etc/prism/ui`，装完即可用
+              `http://<路由器IP>:9090/ui/` 打开，不再需要点「更新控制面板 UI」
+              （该按钮是路由器端同步下载 GitHub 资源，慢链路会报 `XHR request timed out`）
             - r30 起 post-install 会自动 `rpcd reload`，装完即可在 LuCI 导入配置，
               不会再出现 `luci.prism ... Object not found`
             - r31 起不再向 concord 写 mihomo 专属的 `tun.inet4-address` /

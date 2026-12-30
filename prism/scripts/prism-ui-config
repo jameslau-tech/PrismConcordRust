@@ -1,0 +1,23 @@
+#!/bin/sh
+# 生成 metacubexd 的 config.js。
+#
+# 面板现在随 apk 内置在 /etc/prism/ui，但 metacubexd 的默认后端是 127.0.0.1:9090：
+# 从手机 / PC 打开面板时，127.0.0.1 指向访问者自己，面板会一直连不上核心。
+# 这里改成“当前访问的主机名 + 实际 ctrl_port”，用户不必手工填路由器地址。
+#
+# concord 分支会在 prism-run 里覆盖自己 home 下的 config.js，与本脚本互不影响。
+
+STORAGE="$(uci -q get prism.config.storage_dir 2>/dev/null || echo /etc/prism)"
+UI_DIR="${STORAGE%/}/ui"
+
+[ -f "$UI_DIR/index.html" ] || exit 0
+
+PORT="$(uci -q get prism.config.ctrl_port 2>/dev/null || echo 9090)"
+case "$PORT" in ''|*[!0-9]*) PORT=9090 ;; esac
+
+cat > "$UI_DIR/config.js" <<EOF
+window.__METACUBEXD_CONFIG__ = {
+  defaultBackendURL: window.location.protocol + '//' + window.location.hostname + ':${PORT}',
+  githubToken: '',
+}
+EOF
