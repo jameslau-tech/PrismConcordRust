@@ -36,6 +36,7 @@ git apply /path/to/0001-*.patch   # 逐个应用，顺序即 series 顺序
 | 0004 | `prism-run` | concord 启动分支：独立 home `$RUNTIME_DIR/concord` + 面板软链（`external-ui` 只接受 home 内路径） |
 | 0005 | `view/prism/service.js` | 内核下拉新增 concord；状态标签映射 |
 | 0006 | `view/prism/diag.js` | 诊断页原生支持：目标下拉加 concord、二进制状态多一行、上传后自动切目标、仓库/版本映射 |
+| 0008 | `root/etc/config/prism`、`view/prism/service.js` | 默认转发引擎改为 Concord；核心日志级别默认「仅错误」 |
 
 ## 关键设计点
 

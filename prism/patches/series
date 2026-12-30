@@ -5,3 +5,4 @@
 0005-luci-service-js-concord-option.patch
 0006-luci-diag-js-concord.patch
 0007-dns-default-cn.patch
+0008-default-concord-log-error.patch
