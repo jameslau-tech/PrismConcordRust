@@ -38,6 +38,7 @@ git apply /path/to/0001-*.patch   # 逐个应用，顺序即 series 顺序
 | 0006 | `view/prism/diag.js` | 诊断页原生支持：目标下拉加 concord、二进制状态多一行、上传后自动切目标、仓库/版本映射 |
 | 0008 | `root/etc/config/prism`、`view/prism/service.js` | 默认转发引擎改为 Concord；核心日志级别默认「仅错误」 |
 | 0009 | `prism-ctl`、`luci.prism`、`view/prism/diag.js` | 面板更新改为后台任务 + 状态轮询，避免同步 RPC 超时 |
+| 0010 | `src/prism-mem.c` | 兼容 ZX279132 独立 nnp 驱动的 `/dev/nnp` + magic `'V'` TUN V2 接口 |
 
 ## 关键设计点
 

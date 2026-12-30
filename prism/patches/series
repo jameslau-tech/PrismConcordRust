@@ -7,3 +7,4 @@
 0007-dns-default-cn.patch
 0008-default-concord-log-error.patch
 0009-luci-async-ui-download.patch
+0010-prism-mem-nnp-tun-v2.patch

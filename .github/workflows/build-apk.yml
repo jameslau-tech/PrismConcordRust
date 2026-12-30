@@ -210,7 +210,7 @@ jobs:
           test -f out/tree/etc/prism/ui/index.html || { echo "ERROR: 面板未进入安装树"; exit 1; }
           du -sh out/tree/etc/prism/ui
 
-          VER="2.0.0-r38"
+          VER="2.0.0-r39"
           printf '%s\n' "${VER} (core ${CONCORD_NAME:-unknown})" \
             > out/tree/usr/libexec/prism/version
 
@@ -285,7 +285,7 @@ jobs:
             luci-app-prism（concord 版）安装包
 
             **方式一（推荐）**
-            `apk add --allow-untrusted luci-app-prism-2.0.0-r38.apk`
+            `apk add --allow-untrusted luci-app-prism-2.0.0-r39.apk`
 
             **方式二**
             `tar xzf luci-app-prism-full.tar.gz -C /` 然后 `/etc/init.d/prism restart`
@@ -296,6 +296,8 @@ jobs:
               （该按钮是路由器端同步下载 GitHub 资源，慢链路会报 `XHR request timed out`）
             - r38 起该按钮改为后台任务 + 状态轮询（默认 300s 上限、断点续传），
               慢链路下不会再同步超时；超过 8 分钟仍会提示「任务仍在后台进行」
+            - r39 起 prism-mem 兼容 ZX279132 独立 `nnp.ko` 的 TUN V2 接口
+              （`/dev/nnp` + ioctl magic `'V'`），原实现只认 `/dev/zx279133-ctl` + `'N'`
             - r30 起 post-install 会自动 `rpcd reload`，装完即可在 LuCI 导入配置，
               不会再出现 `luci.prism ... Object not found`
             - r31 起不再向 concord 写 mihomo 专属的 `tun.inet4-address` /

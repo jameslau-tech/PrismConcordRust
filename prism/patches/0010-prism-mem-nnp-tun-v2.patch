@@ -1,0 +1,190 @@
+From: PrismConcordRust <dev@local>
+Subject: [PATCH] prism-mem: 兼容 ZX279132 独立 nnp 驱动的 TUN V2 接口
+
+ZX279132 在 nnp 分支使用独立 nnp.ko，暴露 /dev/nnp + magic 'V' 的
+0x0e TUN_CFG_V2；原有实现只认 /dev/zx279133-ctl + magic 'N'，导致
+tun_v2.available=false，NPU direct-TUN 无法 arm。
+这里探测两种节点/编码后统一处理，结构体布局完全一致。
+---
+diff --git a/src/prism-mem.c b/src/prism-mem.c
+--- a/src/prism-mem.c
++++ b/src/prism-mem.c
+@@ -175,6 +175,80 @@
+ #define ZTE_NPU_CTL_IOC_TUN_CFG_V2 \
+ 	_IOWR(ZTE_NPU_CTL_IOC_MAGIC, 0x0e, struct zte_npu_tun_v2_req)
+ 
++/* ---------------------------------------------------------------------------
++ * 设备节点 / ioctl 编码兼容层
++ *
++ * ZX279133（next 分支，132/133 共用驱动）：
++ *   /dev/zx279133-ctl，magic 'N'，0x0e = ZTE_NPU_CTL_IOC_TUN_CFG_V2
++ * ZX279132（nnp 分支，独立 nnp.ko）：
++ *   /dev/nnp，magic 'V'，0x0e = NNP_IOC_TUN_CFG_V2
++ *
++ * 两边的 zte_npu_tun_v2_req 都是 216 B、op/flags/status 位一致，只有设备节点
++ * 和 _IOWR 编码不同，所以这里探测一次后统一走同一套读写逻辑。
++ * ------------------------------------------------------------------------- */
++#define ZTE_NPU_CTL_DEV_NNP		"/dev/nnp"
++#define ZTE_NPU_CTL_IOC_MAGIC_NNP	'V'
++#define ZTE_NPU_CTL_IOC_TUN_CFG_V2_NNP \
++	_IOWR(ZTE_NPU_CTL_IOC_MAGIC_NNP, 0x0e, struct zte_npu_tun_v2_req)
++#define ZTE_NPU_CTL_IOC_TUN_OP_NNP \
++	_IOWR(ZTE_NPU_CTL_IOC_MAGIC_NNP, 0x0a, struct zte_npu_tun_op_req)
++
++static const char *g_npu_ctl_path;
++static int g_npu_ctl_nnp;
++
++static int npu_ctl_probe_path(const char *path, int nnp)
++{
++	struct zte_npu_tun_v2_req st;
++	int fd, rc;
++
++	fd = open(path, O_RDWR | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++
++	memset(&st, 0, sizeof(st));
++	st.version = ZTE_NPU_CTL_VERSION;
++	st.op = ZTE_NPU_TUN_V2_OP_GET_STATS;
++	rc = ioctl(fd, nnp ? ZTE_NPU_CTL_IOC_TUN_CFG_V2_NNP
++			   : ZTE_NPU_CTL_IOC_TUN_CFG_V2, &st);
++	close(fd);
++	if (rc < 0)
++		return -1;
++
++	g_npu_ctl_path = path;
++	g_npu_ctl_nnp = nnp;
++	return 0;
++}
++
++static int npu_ctl_ensure(void)
++{
++	if (g_npu_ctl_path)
++		return 0;
++	if (npu_ctl_probe_path(ZTE_NPU_CTL_DEV_NNP, 1) == 0)
++		return 0;
++	if (npu_ctl_probe_path(ZTE_NPU_CTL_DEV, 0) == 0)
++		return 0;
++	return -1;
++}
++
++static int npu_ctl_open(int flags)
++{
++	if (npu_ctl_ensure() < 0)
++		return -1;
++	return open(g_npu_ctl_path, flags | O_CLOEXEC);
++}
++
++static int npu_ctl_ioctl_tun_v2(int fd, void *req)
++{
++	return ioctl(fd, g_npu_ctl_nnp ? ZTE_NPU_CTL_IOC_TUN_CFG_V2_NNP
++				       : ZTE_NPU_CTL_IOC_TUN_CFG_V2, req);
++}
++
++static int npu_ctl_ioctl_tun_op(int fd, void *req)
++{
++	return ioctl(fd, g_npu_ctl_nnp ? ZTE_NPU_CTL_IOC_TUN_OP_NNP
++				       : ZTE_NPU_CTL_IOC_TUN_OP, req);
++}
++
+ #define LINUX_AF_INET	2U
+ #define LINUX_AF_INET6	10U
+ 
+@@ -860,12 +934,12 @@
+ 	memset(st, 0, sizeof(*st));
+ 	st->version = ZTE_NPU_CTL_VERSION;
+ 	st->op = ZTE_NPU_TUN_V2_OP_GET_STATS;
+-	fd = open(ZTE_NPU_CTL_DEV, O_RDONLY | O_CLOEXEC);
++	fd = npu_ctl_open(O_RDONLY);
+ 	if (fd < 0)
+-		fd = open(ZTE_NPU_CTL_DEV, O_RDWR | O_CLOEXEC);
++		fd = npu_ctl_open(O_RDWR);
+ 	if (fd < 0)
+ 		return -1;
+-	rc = ioctl(fd, ZTE_NPU_CTL_IOC_TUN_CFG_V2, st);
++	rc = npu_ctl_ioctl_tun_v2(fd, st);
+ 	close(fd);
+ 	return rc < 0 ? -1 : 0;
+ }
+@@ -958,11 +1032,11 @@
+ 	req.version = ZTE_NPU_CTL_VERSION;
+ 	req.op = ZTE_NPU_TUN_OP_GET;
+ 
+-	fd = open(ZTE_NPU_CTL_DEV, O_RDONLY | O_CLOEXEC);
++	fd = npu_ctl_open(O_RDONLY);
+ 	if (fd < 0)
+ 		return 1;
+ 
+-	rc = ioctl(fd, ZTE_NPU_CTL_IOC_TUN_OP, &req);
++	rc = npu_ctl_ioctl_tun_op(fd, &req);
+ 	close(fd);
+ 	if (rc < 0)
+ 		return 1;
+@@ -1036,13 +1110,13 @@
+ 	req.cmd_len = (uint32_t)len;
+ 	memcpy(req.cmd, cmd_str, len);
+ 
+-	fd = open(ZTE_NPU_CTL_DEV, O_RDWR | O_CLOEXEC);
++	fd = npu_ctl_open(O_RDWR);
+ 	if (fd < 0) {
+ 		secure_zero(&req, sizeof(req));
+ 		return 1;
+ 	}
+ 
+-	rc = ioctl(fd, ZTE_NPU_CTL_IOC_TUN_OP, &req);
++	rc = npu_ctl_ioctl_tun_op(fd, &req);
+ 	close(fd);
+ 	secure_zero(&req, sizeof(req));
+ 	return rc < 0 ? 1 : 0;
+@@ -1056,10 +1130,10 @@
+ 	memset(&req, 0, sizeof(req));
+ 	req.version = ZTE_NPU_CTL_VERSION;
+ 	req.op = ZTE_NPU_TUN_V2_OP_DISABLE;
+-	fd = open(ZTE_NPU_CTL_DEV, O_RDWR | O_CLOEXEC);
++	fd = npu_ctl_open(O_RDWR);
+ 	if (fd < 0)
+ 		return 1;
+-	rc = ioctl(fd, ZTE_NPU_CTL_IOC_TUN_CFG_V2, &req);
++	rc = npu_ctl_ioctl_tun_v2(fd, &req);
+ 	close(fd);
+ 	if (rc < 0)
+ 		return cmd_tun_set("off");
+@@ -1074,10 +1148,10 @@
+ 	memset(&req, 0, sizeof(req));
+ 	req.version = ZTE_NPU_CTL_VERSION;
+ 	req.op = ZTE_NPU_TUN_V2_OP_DIRECT_FLUSH;
+-	fd = open(ZTE_NPU_CTL_DEV, O_RDWR | O_CLOEXEC);
++	fd = npu_ctl_open(O_RDWR);
+ 	if (fd < 0)
+ 		return 1;
+-	rc = ioctl(fd, ZTE_NPU_CTL_IOC_TUN_CFG_V2, &req);
++	rc = npu_ctl_ioctl_tun_v2(fd, &req);
+ 	close(fd);
+ 	return rc < 0 ? 1 : 0;
+ }
+@@ -1126,10 +1200,10 @@
+ 	req.direct_batch_count = cnt;
+ 	req.direct_batch_ptr = (uint64_t)(uintptr_t)batch;
+ 
+-	fd = open(ZTE_NPU_CTL_DEV, O_RDWR | O_CLOEXEC);
++	fd = npu_ctl_open(O_RDWR);
+ 	if (fd < 0)
+ 		return 1;
+-	i = ioctl(fd, ZTE_NPU_CTL_IOC_TUN_CFG_V2, &req);
++	i = npu_ctl_ioctl_tun_v2(fd, &req);
+ 	close(fd);
+ 	return i < 0 ? 1 : 0;
+ }
+@@ -1478,10 +1552,10 @@
+ 	req.port_bitmap_bytes = ZTE_NPU_TUN_V2_PORT_BYTES;
+ 	req.port_bitmap_ptr = (uint64_t)(uintptr_t)port_bm;
+ 
+-	fd = open(ZTE_NPU_CTL_DEV, O_RDWR | O_CLOEXEC);
++	fd = npu_ctl_open(O_RDWR);
+ 	if (fd < 0)
+ 		goto out;
+-	if (ioctl(fd, ZTE_NPU_CTL_IOC_TUN_CFG_V2, &req) < 0) {
++	if (npu_ctl_ioctl_tun_v2(fd, &req) < 0) {
+ 		fprintf(stderr, "prism-mem: tun-sync ioctl failed: %s\n", strerror(errno));
+ 		goto out;
+ 	}
